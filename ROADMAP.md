@@ -1,0 +1,99 @@
+# thennow roadmap
+
+Four versions. Each adds one kind of value. A version ships when its exit checks pass on
+the evaluation set, not on a date. Details are in [REQUIREMENTS.md](REQUIREMENTS.md).
+
+| Version | Name | One line |
+|---|---|---|
+| V1 | Proof | Before and after videos of the screens a PR touches, on all six toolkits |
+| V2 | Change detection | Shows where pixels changed and flags changes nobody intended |
+| V3 | Agents and habits | Runs from coding agents, git hooks and the IDE |
+| V4 | Team memory | Gets faster and smarter the more a team uses it |
+
+## V1: Proof
+
+Built in phases so the riskiest parts are proven first. V1 is released when all phases pass.
+
+### Phase 0: Screen finder (no device)
+
+- Symbol-level walk from a diff to candidate screens, on top of `mobile-screen-graph`
+- Classes: direct, shared, shell, no source change, none
+- Ranking and the cap of 5, with the chain shown for each pick
+- Dialogs, sheets and shell surfaces as targets
+- `thennow screens --pr 123` prints the picks and stops
+
+**Exit:** on the 30-PR golden set, no truly affected screen is missed except the known
+dependency-bump case, no result lists more than 5 screens, and every screen-file edit is a
+clean hit. Under 30 s per PR.
+
+### Phase 1: Android end to end (Compose)
+
+- Headless emulator setup, start, stop and snapshot
+- Base worktree, Gradle build of both versions, base build cache
+- Reach a screen: saved path, deep link, navigation path, then AI explorer
+- Record both builds, stitch, post one PR comment, clean up
+- `doctor`, `setup android`, `clean`
+
+**Exit:** on Now in Android's demo build, every reachable picked screen is recorded on both
+builds, the comment is posted, and nothing is left behind but the device and cache.
+
+### Phase 2: Flutter and React Native on Android
+
+Same emulator, so no new device work. Adds the two builders and tests their screen readers
+on real PRs.
+
+**Exit:** the same checks on one Flutter app and one React Native app.
+
+### Phase 3: Android Views
+
+**Exit:** the same checks on Wikipedia Android.
+
+### Phase 4: iOS (SwiftUI and UIKit)
+
+- Headless simulator setup, install, launch, record
+- xcodebuild with incremental derived data
+- UI tree and input on iOS (open decision 3)
+- Flutter and React Native on iOS
+
+**Exit:** the same checks on Ice Cubes and Wikipedia iOS.
+
+### Signed-in apps
+
+Demo builds and mock servers are supported from Phase 1. Test accounts depend on open
+decision 2.
+
+## V2: Change detection
+
+- Boxes on the regions that changed between before and after
+- Noise masking: run base twice and ignore regions that differ between those two runs
+- Unexpected-change alarm: replay two or three journeys the PR should not affect
+- Status per journey: changed, no visible change, or failed on the PR build
+
+No AI is used. No verdict on intent.
+
+**Exit:** fewer than 1 false alarm in 20 PRs on the evaluation set.
+
+## V3: Agents and habits
+
+- MCP server and a Claude Code skill, so an agent can run `thennow verify` and attach proof
+- Git pre-push hook
+- IDE button
+- Watch mode that prepares the base recording while the developer works
+- Optional CI mode that reuses the same report
+
+**Exit:** an agent can produce a posted comment with no human setup on a supported app.
+
+## V4: Team memory
+
+- Shared cache of saved paths and noise masks, in storage the team owns
+- Flake history per journey
+- Gates, for example "an unexpected change needs sign-off"
+- Compare the after screen with a Figma frame
+- Reuse recordings as release-notes GIFs
+
+**Exit:** a second PR on a screen the team has already recorded uses no AI and finishes in
+about a minute, not counting builds.
+
+## Not planned
+
+See "Out of scope" in [REQUIREMENTS.md](REQUIREMENTS.md).
