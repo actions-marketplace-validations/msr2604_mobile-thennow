@@ -25,9 +25,10 @@ thennow run --pr 123
 3. **Pick journeys**: up to 5 screens, ranked, each with the reason it was picked.
 4. **Build** the base and head apps. The base build is cached by commit.
 5. **Record** each journey on both builds, on one headless emulator or simulator.
-6. **Stitch** before and after side by side, as MP4 and GIF.
-7. **Post** one PR comment, updated in place on later runs.
-8. **Clean up** local files once the upload is confirmed.
+6. **Compare** the two runs and mark each journey "changed" or "no visible change".
+7. **Stitch** before and after side by side, as MP4 and GIF.
+8. **Post** one PR comment, updated in place on later runs.
+9. **Clean up** local files once the upload is confirmed.
 
 There is no `init` step and no map of the whole app. Each run looks only at code the PR
 touches, and saves what it learns for the next run.
@@ -98,13 +99,12 @@ with that screen as its goal.
 **R12. Save every path that works**, keyed by app and screen, so the next PR that touches
 the screen needs no AI.
 
-**R13. Login and data are set up once per app, not guessed.** thennow supports, in order of
-preference: a demo or fake-data build variant, a local mock server, a test account the
-developer provides. Credentials stay in the developer's own environment and are never
-written to the report, the PR, or a prompt.
+**R13. Signed out only.** thennow never signs in to the app under test. It records what
+a signed-out user can reach. A demo or fake-data build variant is fine when the project has
+one, because no sign-in is involved.
 
-**R14. If a screen cannot be reached, say so.** The comment lists it as "could not reach"
-with the step that failed. It is never dropped silently.
+**R14. If a screen cannot be recorded, say so.** The comment lists it as "needs sign-in"
+or "could not reach", with the step that failed. It is never dropped silently.
 
 **R15. Record the default state and name the state the change may need** (locale, offline,
 empty list, a specific item) when the diff makes that clear. Extra states are not recorded
@@ -124,30 +124,36 @@ step that fails on head but passed on base is reported as a finding.
 
 **R20. Output per journey:** `before.mp4`, `after.mp4`, a side-by-side MP4, and a GIF.
 
+**R21. Basic change check.** A screenshot is taken at the end of each step on both builds
+and the pairs are compared. A journey is "no visible change" only when every pair matches.
+Anything else is "changed". If the comparison could not run, the status is "not compared".
+There are no boxes, no masking of noisy regions and no AI here; those are V2.
+
 ## 7. Posting
 
-**R21. One comment per PR**, updated in place. It has a row per journey with the reason,
-the GIF and a link to the MP4, and it lists anything not reached or not verified.
+**R22. One comment per PR**, updated in place. It has a row per journey with the reason,
+the status, the GIF and a link to the MP4. Journeys with no visible change are collapsed.
+It lists anything that needs sign-in, was not reached or was not verified.
 
-**R22. Media goes to an orphan branch** (`thennow-media`) in the same repository, so no
+**R23. Media goes to an orphan branch** (`thennow-media`) in the same repository, so no
 server or account is needed. Other publishers are plugins.
 
-**R23. `--no-post` keeps everything local** and opens a local HTML report.
+**R24. `--no-post` keeps everything local** and opens a local HTML report.
 
 ## 8. Cleanup
 
-**R24. After a confirmed upload, remove** videos, the base worktree, thennow's own build
+**R25. After a confirmed upload, remove** videos, the base worktree, thennow's own build
 outputs, the uploaded-media checkout and the test app, and shut the device down.
 
-**R25. Keep** the headless device with its snapshot, and the cache of base builds and
+**R26. Keep** the headless device with its snapshot, and the cache of base builds and
 saved paths. `thennow clean --all` removes those too.
 
-**R26. If the upload is not confirmed, delete nothing** and print where the files are.
+**R27. If the upload is not confirmed, delete nothing** and print where the files are.
 
-**R27. On a crash or Ctrl-C**, shut the device down and remove the worktree. Keep
+**R28. On a crash or Ctrl-C**, shut the device down and remove the worktree. Keep
 recordings made so far.
 
-**R28. Touch only thennow's own folder** (`~/.thennow/`). Never the user's build folders.
+**R29. Touch only thennow's own folder** (`~/.thennow/`). Never the user's build folders.
 
 ## 9. Prerequisites
 
@@ -165,9 +171,8 @@ recordings made so far.
 
 ## 10. Configuration
 
-None is required for an app with no login wall. An optional `thennow.yml` holds what
-cannot be read from the project: the build variant to use, how to reach a signed-in state,
-and screens to skip.
+None is required. An optional `thennow.yml` holds what cannot be read from the project:
+the build variant to use and screens to skip.
 
 ## 11. Budgets
 
@@ -197,13 +202,16 @@ base build, and reports build time separately.
 - Everything runs locally. Source code leaves the machine only in the AI fallback, and
   then only the changed hunks and the pruned screen text.
 - Emulators and simulators only, never a physical device.
-- thennow only acts inside the app under test. It does not pay, post or message unless
-  the developer's own setup steps do.
+- thennow only acts inside the app under test. It does not sign in, pay, post or message.
 
 ## 14. Evaluation set
 
 The 30 PRs from the feasibility test are the first golden set for screen finding. They
 need no device. Each platform adds PRs for its own toolkit before it counts as supported.
+
+Recording is measured on what each app shows signed out. Bluesky's native app and most of
+Ice Cubes are behind sign-in, so they stay in the set for screen finding and other apps are
+added for recording.
 
 Measured per release: screens found, screens missed, average screens reported per PR, time
 to find, journeys reached, journeys recorded on both builds, and files left behind.
@@ -229,20 +237,22 @@ thennow is written in Python 3.12+ because the packages it reuses are. See
 
 ## 16. Out of scope
 
-AI verdicts on whether a change matches the PR's intent, the edge-case matrix (dark mode,
+Signed-in flows: anything that needs an account in the app under test.
+
+Also out: AI verdicts on whether a change matches the PR's intent, the edge-case matrix (dark mode,
 font scale, RTL, rotation), accessibility and performance comparison, linking changed
 pixels back to code, fix suggestions, generated regression tests, and risk scores.
 
-## 17. Open decisions
+## 17. Decisions
 
-1. **Move a basic "no visible change" check into V1?** Recommended. Without it, V1 posts
-   identical before and after videos for PRs like a test-tag fix. A frame comparison with
-   no boxes and no masking would be enough. Boxes, masking and the unexpected-change alarm
-   stay in V2.
-2. **May thennow sign in with a developer-provided test account?** Needed for apps like
-   Bluesky and Ice Cubes where almost everything is behind login. The alternative is to
-   support only demo builds and mock servers.
-3. **What drives iOS?** `simctl` can record and open URLs but cannot tap. Options are
+Decided on 2026-12-10:
+
+- V1 includes the basic change check (R21).
+- V1 is signed out only (R13).
+- The licence is Apache-2.0.
+
+Still open:
+
+1. **What drives iOS?** `simctl` can record and open URLs but cannot tap. Options are
    Maestro, WebDriverAgent or XCUITest. Decide when the iOS phase starts.
-4. **Licence.** Apache-2.0 would match the packages it depends on.
-5. **How the journey packages are consumed:** published versions, or git references.
+2. **How the journey packages are consumed:** published versions, or git references.

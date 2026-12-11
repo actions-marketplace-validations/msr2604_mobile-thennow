@@ -5,8 +5,8 @@ Python 3.12+, `src/` layout, `mypy --strict`. Each NOTICE asks that copies keep 
 attribution.
 
 thennow depends on these packages. It does not live inside journey: journey is scoped to
-signed-out journey discovery and accessibility checks, and its guard refuses installs and
-sign-in, both of which thennow needs.
+journey discovery and accessibility checks, and its guard refuses app installs, which
+thennow needs.
 
 ## Reuse as it is
 

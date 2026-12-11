@@ -5,7 +5,7 @@ the evaluation set, not on a date. Details are in [REQUIREMENTS.md](REQUIREMENTS
 
 | Version | Name | One line |
 |---|---|---|
-| V1 | Proof | Before and after videos of the screens a PR touches, on all six toolkits |
+| V1 | Proof | Before and after videos of the signed-out screens a PR touches, on all six toolkits |
 | V2 | Change detection | Shows where pixels changed and flags changes nobody intended |
 | V3 | Agents and habits | Runs from coding agents, git hooks and the IDE |
 | V4 | Team memory | Gets faster and smarter the more a team uses it |
@@ -32,17 +32,20 @@ clean hit. Under 30 s per PR.
 - Base worktree, Gradle build of both versions, base build cache
 - Reach a screen: saved path, deep link, navigation path, then AI explorer
 - Record both builds, stitch, post one PR comment, clean up
+- Basic change check: each journey is marked "changed" or "no visible change"
 - `doctor`, `setup android`, `clean`
 
 **Exit:** on Now in Android's demo build, every reachable picked screen is recorded on both
-builds, the comment is posted, and nothing is left behind but the device and cache.
+builds, the PRs known to have no visible change are marked that way, the comment is posted,
+and nothing is left behind but the device and cache.
 
 ### Phase 2: Flutter and React Native on Android
 
 Same emulator, so no new device work. Adds the two builders and tests their screen readers
 on real PRs.
 
-**Exit:** the same checks on one Flutter app and one React Native app.
+**Exit:** the same checks on one Flutter app and one React Native app, both usable signed
+out. Bluesky is behind sign-in on native, so another React Native app is needed here.
 
 ### Phase 3: Android Views
 
@@ -52,22 +55,23 @@ on real PRs.
 
 - Headless simulator setup, install, launch, record
 - xcodebuild with incremental derived data
-- UI tree and input on iOS (open decision 3)
+- UI tree and input on iOS (open decision 1)
 - Flutter and React Native on iOS
 
-**Exit:** the same checks on Ice Cubes and Wikipedia iOS.
+**Exit:** the same checks on Wikipedia iOS and on the signed-out part of Ice Cubes.
 
-### Signed-in apps
+### Signed out only
 
-Demo builds and mock servers are supported from Phase 1. Test accounts depend on open
-decision 2.
+thennow never signs in to the app under test. A screen behind sign-in is listed as "needs
+sign-in" and not recorded. Demo and fake-data build variants are used when a project has
+them.
 
 ## V2: Change detection
 
 - Boxes on the regions that changed between before and after
 - Noise masking: run base twice and ignore regions that differ between those two runs
 - Unexpected-change alarm: replay two or three journeys the PR should not affect
-- Status per journey: changed, no visible change, or failed on the PR build
+- Fewer wrong "changed" results than V1's basic check, because noisy regions are masked
 
 No AI is used. No verdict on intent.
 

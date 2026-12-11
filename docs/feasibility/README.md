@@ -66,8 +66,8 @@ These are carried into [REQUIREMENTS.md](../../REQUIREMENTS.md).
 - Shared code is **ranked and capped**, never listed in full.
 - A cheap before/after frame comparison is needed from the first version, so a recorded
   journey can say "no visible change" instead of showing two identical videos.
-- "Zero setup" holds only for apps with no login wall. Other apps need a one-time setup:
-  a demo build, a mock server or a test account.
+- Screens behind sign-in cannot be reached without an account. The decision taken after
+  this test: thennow records signed-out screens only and lists the rest as "needs sign-in".
 - App shell, dialogs and sheets are first-class targets next to navigation screens.
 
 ## Limits of this test
