@@ -6,8 +6,9 @@ thennow reads a PR's diff, finds the screens it touches, records the same journe
 base build and the PR build, and posts both side by side on the PR. It runs on your own
 machine with a headless emulator or simulator.
 
-**Status:** Phase 1, Android. The screen finder (Phase 0) works without a device; the
-recorder builds both versions with Gradle and records on a headless emulator. iOS, React
+**Status:** Phases 1 and 4 in progress. The screen finder works without a device. The
+recorder builds both versions (Gradle, or xcodebuild for the simulator) and records on a
+headless emulator or simulator. Taps on iOS wait for journey-walker's iOS driver. React
 Native and Flutter come next. V1 records signed-out screens only.
 
 ```bash
@@ -16,6 +17,7 @@ make setup
 .venv/bin/thennow screens --pr 123          # name the screens; or --diff BASE..HEAD
 .venv/bin/thennow run --pr 123              # record them and post one PR comment
 .venv/bin/thennow run --diff main..my-branch --no-post   # local page instead
+.venv/bin/thennow path --repo . --app ID --screen NAME --steps "tap:Next,open:app://x"
 .venv/bin/thennow clean                     # drop old runs from ~/.thennow
 ```
 

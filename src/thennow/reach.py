@@ -22,6 +22,8 @@ from journey_core.screen import Element, Observation
 
 WAIT_SECONDS = 10.0             # for an element to appear (R18: wait, never sleep)
 SETTLE_SECONDS = 6.0            # for the screen to stop changing
+STILL_SECONDS = 1.0             # unchanged this long counts as settled (late cards load)
+OPEN_ASK_SECONDS = 3.0          # for iOS to ask "Open in …?" after a link
 MAX_STEPS = 10                  # explorer moves for one screen
 MAX_CALLS = 40                  # model calls for one run: the hard token cap (section 11)
 
@@ -95,14 +97,23 @@ class Runner:
     """Runs steps on one phone, waiting for what each step needs."""
 
     def __init__(self, phone: Phone, sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 opener: Callable[[str], None] | None = None) -> None:
         self.phone = phone
+        self._open = opener
+        self.settled = True                 # did the last `settle` see the screen stop?
         self._sleep = sleep
         self._clock = clock
 
     def run(self, step: Step) -> None:
         if step.action == "back":
             self.phone.press_back()
+            return
+        if step.action == "open":
+            if self._open is None:
+                raise DeviceError("this device cannot open links")
+            self._open(step.url)
+            self._confirm_open()
             return
         obs = self.phone.observe(screenshot=False)
         w, h = obs.size
@@ -125,19 +136,35 @@ class Runner:
             self._sleep(0.4)
             obs = self.phone.observe(screenshot=False)
 
+    def _confirm_open(self) -> None:
+        """iOS asks "Open in “App”?" a moment after a link is sent: answer Open. Android
+        asks nothing, so this waits OPEN_ASK_SECONDS for a question that does not come."""
+        deadline = self._clock() + OPEN_ASK_SECONDS
+        while self._clock() < deadline:
+            obs = self.phone.observe(screenshot=False)
+            if any(e.label.startswith("Open in ") for e in obs.elements):
+                button = matching(obs.elements, Step("tap", "Open"))
+                if button is not None:
+                    self.phone.tap(*button.center)
+                    return
+            self._sleep(0.3)
+
     def settle(self) -> bytes:
         """A screenshot once two looks in a row are the same and nothing on screen says it
         is loading, or the last one after SETTLE_SECONDS (a screen that keeps moving).
         With animations off a spinner stands still, so the pictures alone cannot tell."""
         obs = self.phone.observe(screenshot=True)
-        last = obs.png
-        deadline = self._clock() + SETTLE_SECONDS
+        last, since = obs.png, self._clock()
+        deadline = since + SETTLE_SECONDS
         while self._clock() < deadline:
             self._sleep(0.3)
             obs = self.phone.observe(screenshot=True)
-            if obs.png == last and not loading(obs):
+            if obs.png != last or loading(obs):
+                last, since = obs.png, self._clock()
+            elif self._clock() - since >= STILL_SECONDS:
+                self.settled = True
                 return obs.png
-            last = obs.png
+        self.settled = False
         return last
 
 

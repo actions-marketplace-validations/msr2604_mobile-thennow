@@ -9,6 +9,7 @@ PR comment and the local HTML page are rendered from it.
 import json
 import os
 import shutil
+import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -20,13 +21,15 @@ from journey_core.llm import LLM, ClaudeCodeLLM
 from mobile_screen_graph import SetupError
 
 from thennow import __version__, finder, media
-from thennow.build import gradle
+from thennow.build import gradle, xcode
 from thennow.device.android import Emulator, sdk_root
+from thennow.device.ios import Simulator
 from thennow.reach import Explorer, Found, Goal, Runner, Step, related_files, string_table, texts
 from thennow.report import Pick, PrClass, Report
 from thennow.workspace import Workspace
 
 SCHEMA = 1
+STATUS_BAR = {"android": 0.035, "ios": 0.065}   # its share of the screen's height
 MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
           "safety": "behind a step a test never takes"}
@@ -49,6 +52,7 @@ class Journey:
     detail: str = ""                      # what failed, or the state a change may need
     shots: int = 0                        # screenshot pairs compared
     differ: list[int] = field(default_factory=list)   # steps whose screenshots differ
+    moving: list[int] = field(default_factory=list)   # steps whose screen never settled
     files: dict[str, str] = field(default_factory=dict)
 
 
@@ -81,16 +85,18 @@ def run_id(head: str) -> str:
 
 
 class Recorder:
-    """Runs the pipeline for one diff on Android. `llm` is made only when a path is
-    missing, so a run with saved paths uses no model at all."""
+    """Runs the pipeline for one diff, on an Android emulator or an iOS simulator. `llm`
+    is made only when a path is missing, so a run with saved paths uses no model at all.
+    `setup`: the project's own command that prepares a fresh copy for building."""
 
     def __init__(self, home: Path, repo: Path, log: Callable[[str], None] = print,
-                 llm: LLM | None = None, avd: str = "") -> None:
+                 llm: LLM | None = None, avd: str = "", setup: str = "") -> None:
         self.home = home
         self.ws = Workspace(home, repo)
         self.log = log
         self._llm = llm
         self.avd = avd
+        self.setup = setup
         self.budget = [20]                    # model calls left; see reach.MAX_CALLS
         self.code = self.ws.src               # the app's folder in the copy (subdir)
 
@@ -115,14 +121,16 @@ class Recorder:
         if not any(j.status == NOT_COMPARED for j in run.journeys):
             self._save(run, folder)
             return run, folder
-        if report.platform != "android":
-            raise SetupError("recording runs on Android only for now: iOS comes in a later "
-                             "phase")
-        sdk = sdk_root()
-        if sdk is None:
-            raise SetupError("the Android SDK was not found: set ANDROID_HOME")
-        base_apk, head_apk = self._build(run, report, subdir, sdk, folder)
-        device = Emulator(self.avd)
+        device: Device
+        if report.platform == "ios":
+            base_apk, head_apk = self._build_ios(run, subdir, folder)
+            device = Simulator()
+        else:
+            sdk = sdk_root()
+            if sdk is None:
+                raise SetupError("the Android SDK was not found: set ANDROID_HOME")
+            base_apk, head_apk = self._build(run, report, subdir, sdk, folder)
+            device = Emulator(self.avd)
         try:
             t = time.monotonic()
             device.start()
@@ -166,7 +174,7 @@ class Recorder:
                folder: Path) -> tuple[Path, Path]:
         out = []
         for side, commit in (("base", run.base), ("head", run.head)):
-            src = self.ws.checkout(commit)
+            src = self._checkout(commit)
             root = src / subdir if subdir else src
             name = gradle.variant(root)
             cached = self.ws.cached(commit, name)
@@ -185,15 +193,44 @@ class Recorder:
             out.append(apk)
         return out[0], out[1]
 
+    def _build_ios(self, run: Run, subdir: str, folder: Path) -> tuple[Path, Path]:
+        out = []
+        for side, commit in (("base", run.base), ("head", run.head)):
+            cached = self.ws.cached(commit, "sim-debug", ".app")
+            if cached is not None:
+                app, meta = cached
+                self.log(f"{side}: cached build of {commit[:10]}")
+                run.seconds[f"build_{side}"] = 0.0
+            else:
+                src = self._checkout(commit)
+                root = src / subdir if subdir else src
+                self.log(f"{side}: building for the simulator at {commit[:10]}")
+                built = xcode.build(root, self.ws.work / "derived", folder / f"build-{side}.log")
+                meta = {"package": built.bundle_id, "variant": f"{built.scheme} Debug"}
+                app = self.ws.keep(commit, "sim-debug", built.path, meta)
+                run.seconds[f"build_{side}"] = built.seconds
+            run.app, run.variant = meta["package"], meta["variant"]
+            out.append(app)
+        return out[0], out[1]
+
+    def _checkout(self, commit: str) -> Path:
+        src = self.ws.checkout(commit)
+        if self.setup:
+            done = subprocess.run(["/bin/sh", "-c", self.setup], cwd=src, capture_output=True,
+                                  text=True, timeout=600, check=False)
+            if done.returncode:
+                raise SetupError(f"the setup command failed: {done.stderr.strip()[-300:]}")
+        return src
+
     # ---- the device part -----------------------------------------------------------------
-    def _both(self, run: Run, device: Emulator, base_apk: Path, head_apk: Path,
+    def _both(self, run: Run, device: "Device", base_apk: Path, head_apk: Path,
               folder: Path) -> None:
         todo = [j for j in run.journeys if j.status == NOT_COMPARED]
         strings = string_table(self.code)
-        shots: dict[str, tuple[list[bytes], list[bytes]]] = {}
+        shots: dict[str, list[tuple[bytes, bool]]] = {}
         device.uninstall(run.app)
         device.install(base_apk)
-        runner = Runner(device.phone)
+        runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
         for journey in todo:
             found = self._path(run, journey, device, runner, strings)
             if found.steps is None:
@@ -205,7 +242,7 @@ class Recorder:
             video, taken, failed = self._take(device, runner, run.app, found.steps,
                                               folder / _slug(journey.name) / "before-raw.mp4")
             journey.files["before_raw"] = str(video)
-            shots[journey.name] = (taken, [])
+            shots[journey.name] = taken
             if failed:
                 journey.status, journey.detail = NOT_REACHED, f"on base, {failed}"
         device.uninstall(run.app)
@@ -224,16 +261,16 @@ class Recorder:
             video, taken, failed = self._take(device, runner, run.app, steps,
                                               folder / _slug(journey.name) / "after-raw.mp4")
             journey.files["after_raw"] = str(video)
-            before = shots.get(journey.name, ([], []))[0]
+            before = shots.get(journey.name, [])
             if journey.status == NEW:
                 continue
             if failed:
                 journey.status = CHANGED
                 journey.detail = f"a step that worked on base failed on head: {failed}"
                 continue
-            self._compare(journey, before, taken)
+            self._compare(journey, before, taken, STATUS_BAR.get(run.platform, 0.0))
 
-    def _path(self, run: Run, journey: Journey, device: Emulator, runner: Runner,
+    def _path(self, run: Run, journey: Journey, device: "Device", runner: Runner,
               strings: dict[str, str]) -> Found:
         if journey.how == "launch":
             return Found([], "launch")
@@ -252,7 +289,10 @@ class Recorder:
                 self.log(f"{journey.name}: saved path")
                 return Found(steps, "saved")
             except DeviceError as err:
-                self.log(f"{journey.name}: saved path failed ({err}); exploring")
+                self.log(f"{journey.name}: saved path failed ({err})")
+        if run.platform == "ios":
+            return Found(None, "", "finding a path on iOS needs taps, which wait for "
+                         "journey-walker's iOS driver; save one with `thennow path`")
         exts = (".kt",) if run.platform == "android" else (".swift",)
         files = [journey.file] if journey.file else []
         goal = Goal(journey.name, journey.kind, journey.file,
@@ -268,43 +308,55 @@ class Recorder:
         return found
 
     @staticmethod
-    def _take(device: Emulator, runner: Runner, app: str, steps: list[Step],
-              dest: Path) -> tuple[Path, list[bytes], str]:
-        """Record one journey: launch from fresh, every step, a screenshot after each."""
+    def _take(device: "Device", runner: Runner, app: str, steps: list[Step],
+              dest: Path) -> tuple[Path, list[tuple[bytes, bool]], str]:
+        """Record one journey: launch from fresh, every step, a screenshot after each, and
+        whether the screen had stopped moving when it was taken."""
         device.fresh(app)
         device.start_recording()
         failed = ""
-        shots: list[bytes] = []
+        shots: list[tuple[bytes, bool]] = []
         try:
             device.launch(app)
-            shots.append(runner.settle())
+            shots.append((runner.settle(), runner.settled))
             for n, step in enumerate(steps, 1):
                 try:
                     runner.run(step)
                 except DeviceError as err:
                     failed = f"step {n} ({step.says()}): {err}"
                     break
-                shots.append(runner.settle())
+                shots.append((runner.settle(), runner.settled))
         finally:
             video = device.stop_recording(dest)
-        for n, png in enumerate(shots):
+        for n, (png, _) in enumerate(shots):
             dest.with_name(f"{dest.stem.split('-')[0]}-{n}.png").write_bytes(png)
         return video, shots, failed
 
     @staticmethod
-    def _compare(journey: Journey, before: list[bytes], after: list[bytes]) -> None:
+    def _compare(journey: Journey, before: list[tuple[bytes, bool]],
+                 after: list[tuple[bytes, bool]], skip_top: float = 0.0) -> None:
+        """Compare the screenshots step by step. A step whose screen never stopped moving
+        on either build (an animation that loops) is left out: pixels cannot judge it."""
         if not before or len(before) != len(after):
             journey.status = NOT_COMPARED
             journey.detail = "the two runs took different numbers of screenshots"
             return
+        pairs = list(zip(before, after, strict=True))
+        journey.moving = [n for n, ((_, sa), (_, sb)) in enumerate(pairs) if not (sa and sb)]
         try:
-            journey.differ = [n for n, (a, b) in enumerate(zip(before, after, strict=True))
-                              if not media.same(a, b)]
+            journey.differ = [n for n, ((a, _), (b, _)) in enumerate(pairs)
+                              if n not in journey.moving and not media.same(a, b, skip_top)]
         except (ValueError, SetupError) as err:
             journey.status, journey.detail = NOT_COMPARED, str(err)
             return
-        journey.shots = len(before)
-        journey.status = CHANGED if journey.differ else SAME
+        journey.shots = len(pairs)
+        if journey.differ:
+            journey.status = CHANGED
+        elif len(pairs) - 1 in journey.moving:
+            journey.status = NOT_COMPARED
+            journey.detail = "the screen kept moving, so its pictures cannot be compared"
+        else:
+            journey.status = SAME
 
     @staticmethod
     def _stitch(journey: Journey, folder: Path) -> None:
@@ -328,6 +380,9 @@ class Recorder:
     def _save(run: Run, folder: Path) -> None:
         (folder / "report.json").write_text(json.dumps(run.to_dict(), indent=2) + "\n",
                                             encoding="utf-8")
+
+
+Device = Emulator | Simulator
 
 
 def _why(pick: Pick) -> str:

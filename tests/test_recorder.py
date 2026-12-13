@@ -1,6 +1,8 @@
 """The Phase 1 pieces that need no device: steps, the explorer, screenshot compare, the
 comment, saved paths and the run's plan."""
 
+import json
+import plistlib
 import shutil
 import struct
 import zlib
@@ -12,6 +14,8 @@ from journey_core.screen import Element, Observation
 from journey_core.testing import FakeLLM
 
 from thennow import media, publish
+from thennow.build import xcode
+from thennow.device import ios
 from thennow.reach import Explorer, Goal, Runner, Step, matching, texts
 from thennow.report import Pick, PrClass, Report
 from thennow.run import NEEDS_SIGN_IN, NOT_COMPARED, SAME, Journey, Recorder
@@ -98,8 +102,10 @@ def test_settle_waits_out_a_frozen_spinner() -> None:
 
     phone.elements = elements  # type: ignore[method-assign]
     clock = Clock()
-    Runner(phone, sleep=clock.sleep, clock=clock).settle()
-    assert clock.now == pytest.approx(0.9)
+    runner = Runner(phone, sleep=clock.sleep, clock=clock)
+    runner.settle()
+    assert runner.settled
+    assert clock.now == pytest.approx(1.8)        # last spinner at 0.6, then 1 s still
 
 
 def test_steps_survive_a_round_trip() -> None:
@@ -240,7 +246,78 @@ def test_a_shell_change_records_app_start(tmp_path: Path) -> None:
 
 def test_matching_screenshots_mean_no_visible_change() -> None:
     journey = Journey("Saved")
-    Recorder._compare(journey, [b"x", b"y"], [b"x", b"y"])
+    Recorder._compare(journey, [(b"x", True), (b"y", True)], [(b"x", True), (b"y", True)])
     assert journey.status == SAME
     assert journey.shots == 2
     assert journey.differ == []
+
+
+# ---- iOS and links -----------------------------------------------------------------------
+class AskingPhone(FakePhone):
+    """After a link, iOS asks "Open in …?" before the app comes forward."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asking = False
+
+    def elements(self) -> tuple[Element, ...]:
+        if self.asking:
+            return (Element(0, "Alert", text="Open in “App”?", bounds=(100, 1000, 980, 1200)),
+                    Element(1, "Button", text="Cancel", clickable=True,
+                            bounds=(100, 1200, 540, 1300)),
+                    Element(2, "Button", text="Open", clickable=True,
+                            bounds=(540, 1200, 980, 1300)))
+        return super().elements()
+
+    def tap(self, x: int, y: int) -> None:
+        if self.asking and x > 540:
+            self.asking = False
+            self.screen = "saved"
+            return
+        super().tap(x, y)
+
+
+def test_an_open_step_answers_the_ios_question() -> None:
+    phone = AskingPhone()
+    opened: list[str] = []
+
+    def opener(url: str) -> None:
+        opened.append(url)
+        phone.asking = True
+
+    clock = Clock()
+    Runner(phone, sleep=clock.sleep, clock=clock, opener=opener).run(
+        Step("open", url="app://saved"))
+    assert opened == ["app://saved"]
+    assert phone.screen == "saved"
+    assert not phone.asking
+
+
+def test_an_open_step_needs_a_device_that_opens_links() -> None:
+    with pytest.raises(DeviceError, match="cannot open links"):
+        runner(FakePhone()).run(Step("open", url="app://x"))
+
+
+def test_the_newest_iphone_comes_from_the_newest_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    listed = {"runtimes": [
+        {"identifier": "rt.26", "version": "26.5", "platform": "iOS",
+         "supportedDeviceTypes": [{"name": "iPhone 17", "identifier": "dt.17"}]},
+        {"identifier": "rt.27", "version": "27.2", "platform": "iOS",
+         "supportedDeviceTypes": [{"name": "iPhone 18 Pro", "identifier": "dt.18p"},
+                                  {"name": "iPhone 18", "identifier": "dt.18"},
+                                  {"name": "iPhone Air", "identifier": "dt.air"}]}]}
+    monkeypatch.setattr(ios, "simctl", lambda *a, **k: json.dumps(listed).encode())
+    assert ios.newest() == ("rt.27", "dt.18p")
+
+
+def test_ios_builds_find_the_app_scheme_and_bundle(tmp_path: Path) -> None:
+    products = tmp_path / "Build/Products/Debug-iphonesimulator"
+    for name, kind in (("Wiki", "APPL"), ("WikiTests", "BNDL")):
+        app = products / f"{name}.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(plistlib.dumps(
+            {"CFBundleIdentifier": f"org.{name}", "CFBundlePackageType": kind,
+             "CFBundleURLTypes": [{"CFBundleURLSchemes": ["wiki"]}]}))
+    built = xcode._app(tmp_path, "Wiki", 1.0)
+    assert (built.bundle_id, built.path.name) == ("org.Wiki", "Wiki.app")
+    assert xcode.url_schemes(built.path) == ["wiki"]

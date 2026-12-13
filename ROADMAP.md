@@ -43,6 +43,12 @@ Details: [docs/eval/phase-0.md](docs/eval/phase-0.md).
 builds, the PRs known to have no visible change are marked that way, the comment is posted,
 and nothing is left behind but the device and cache.
 
+**Status (2026-12-13):** built on branch `phase-1-android` ([PR #1](https://github.com/msr2604/mobile-thennow/pull/1)).
+On Now in Android a visible change is flagged after the right step, a code-only change is
+marked "no visible change", and the comment is posted and then updated in place. Not done:
+emulator snapshots, navigation-path replay (Nav3 has no paths in the graph), `setup android`.
+The explorer needs the Claude Code CLI signed in; it is not yet tried on a real run.
+
 ### Phase 2: Flutter and React Native on Android
 
 Same emulator, so no new device work. Adds the two builders and tests their screen readers
@@ -63,6 +69,11 @@ out. Bluesky is behind sign-in on native, so another React Native app is needed 
 - Flutter and React Native on iOS
 
 **Exit:** the same checks on Wikipedia iOS and on the signed-out part of Ice Cubes.
+
+**Status (2026-12-13):** simulator (its own, named "thennow"), xcodebuild with local signing
+and a project setup command, recording and the change check work. Taps come from
+journey-walker's iOS driver (`IOSDevice`), used when the installed walker has it; it is not
+released yet. iOS asks "Open in …?" before a deep link, so links need the driver too.
 
 ### Signed out only
 
