@@ -19,6 +19,9 @@ from typing import Any, Protocol
 from journey_core.errors import ConfigError, DeviceError, LLMError
 from journey_core.llm import LLM, Request, ask_with_retry
 from journey_core.screen import Element, Observation
+from mobile_screen_graph import SetupError
+
+from thennow import media
 
 WAIT_SECONDS = 10.0             # for an element to appear (R18: wait, never sleep)
 SETTLE_SECONDS = 6.0            # for the screen to stop changing
@@ -159,7 +162,7 @@ class Runner:
         while self._clock() < deadline:
             self._sleep(0.3)
             obs = self.phone.observe(screenshot=True)
-            if obs.png != last or loading(obs):
+            if not still(last, obs.png) or loading(obs):
                 last, since = obs.png, self._clock()
             elif self._clock() - since >= STILL_SECONDS:
                 self.settled = True
@@ -171,6 +174,19 @@ class Runner:
 _LOADING = re.compile(r"loading|progress|spinner|please wait", re.IGNORECASE)
 
 
+def still(a: bytes, b: bytes) -> bool:
+    """Do two screenshots show the same screen? Byte-equal, or within the comparison's
+    tolerance (a blinking text cursor changes a few pixels and nothing else)."""
+    if a == b:
+        return True
+    if not (a.startswith(media.PNG) and b.startswith(media.PNG)):
+        return False
+    try:
+        return media.same(a, b)
+    except (ValueError, SetupError):
+        return False
+
+
 def loading(obs: Observation) -> bool:
     """Is something on screen a busy indicator?"""
     return any(e.area > 0 and (e.kind in ("ProgressBar", "CircularProgressIndicator")
@@ -180,7 +196,7 @@ def loading(obs: Observation) -> bool:
 
 # ---- finding a path ----------------------------------------------------------------------
 _SYSTEM = """\
-You drive an Android app on an emulator to reach one screen, so it can be recorded. You get
+You drive a mobile app on a device to reach one screen, so it can be recorded. You get
 the goal and the elements on screen now. Each turn, choose one move:
 - "tap" one element by its number,
 - "back",
@@ -190,7 +206,9 @@ the goal and the elements on screen now. Each turn, choose one move:
 Never sign in, create an account, type a password, buy, send, post, delete or grant access.
 If the goal needs an account, answer give_up with needs_sign_in true. Dismiss onboarding,
 tips and permission prompts in the way, choosing the option that skips or declines. Prefer
-the shortest path: tabs, menus and buttons whose words match the goal."""
+the shortest path: tabs, menus and buttons whose words match the goal. Stay inside the app:
+never go to the home screen or open another app. If the app is not in front or shows an
+error it cannot get past, answer give_up and say so."""
 
 _SCHEMA = {
     "type": "object", "additionalProperties": False,
