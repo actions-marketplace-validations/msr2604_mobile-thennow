@@ -6,6 +6,7 @@ later runs (R22). An upload counts only once git and GitHub both show it (R27).
 """
 
 import html
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -137,9 +138,11 @@ def render(run: dict[str, Any], url: Any, places: dict[str, str]) -> str:
     if run.get("skipped"):
         lines += ["Not recorded: " + "; ".join(run["skipped"]), ""]
     secs = run.get("seconds", {})
-    took = " · ".join(f"{k.replace('_', ' ')} {v:g} s" for k, v in secs.items())
-    lines.append(f"<sub>thennow {run['version']} · run {run['id']} · {took}"
-                 f" · model calls {run.get('model_calls', 0)}</sub>")
+    built = secs.get("build_base", 0) + secs.get("build_head", 0)
+    took = [f"{secs.get('total', 0):g} s"] + ([f"builds {built:g} s"] if built else [])
+    if run.get("model_calls"):
+        took.append(f"{run['model_calls']} model calls")
+    lines.append(f"<sub>thennow {run['version']} · {' · '.join(took)} · run {run['id']}</sub>")
     return "\n".join(lines)
 
 
@@ -161,8 +164,18 @@ def _row(j: dict[str, Any], url: Any, places: dict[str, str]) -> str:
     elif after:
         media += f" [after]({url(after, False)})"
     steps = " → ".join(_step_words(s) for s in j.get("steps", [])) or "app start"
-    return (f"| **{_cell(j['name'])}**<br><sub>{_cell(steps)}</sub> | {_cell(j['why'])} "
+    return (f"| **{_cell(title(j['name']))}**<br><sub>`{_cell(j['name'])}` · {_cell(steps)}"
+            f"</sub> | {_cell(j['why'])} "
             f"| {status} | {media or '-'} |")
+
+
+def title(name: str) -> str:
+    """A screen's name for people: `BookmarksNavKey` -> "Bookmarks",
+    `TopicDetailRoute` -> "Topic detail"."""
+    stem = re.sub(r"(?:NavKey|Key|Route|Destination|Screen|ViewController|View|Page|Fragment|"
+                  r"Activity)$", "", name) or name
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", stem).split()
+    return " ".join([words[0]] + [w.lower() for w in words[1:]]) if words else name
 
 
 def _step_words(step: dict[str, Any]) -> str:
@@ -195,7 +208,7 @@ def page(run: dict[str, Any], folder: Path) -> Path:
             f' controls muted loop width="300"></video><figcaption>{k}</figcaption></figure>'
             for k in ("before", "after") if j["files"].get(k))
         steps = " → ".join(_step_words(s) for s in j.get("steps", [])) or "app start"
-        rows.append(f"<section><h2>{html.escape(j['name'])}</h2><p>{html.escape(j['why'])}"
+        rows.append(f"<section><h2>{html.escape(title(j['name']))}</h2><p>{html.escape(j['why'])}"
                     f" · <b>{html.escape(j['status'])}</b> {html.escape(j.get('detail', ''))}"
                     f"</p><p><small>{html.escape(steps)}</small></p>"
                     f"<div class=pair>{vids or '<i>no video</i>'}</div></section>")

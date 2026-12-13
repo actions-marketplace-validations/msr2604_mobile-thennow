@@ -197,6 +197,8 @@ def test_the_comment_leads_with_changes_and_folds_the_rest() -> None:
                           {"Saved/gif": "diff/r1/saved/side-by-side.gif"})
     assert body.startswith(publish.MARKER)
     assert body.index("**Saved**") < body.index("<details>") < body.index("**Home**")
+    assert publish.title("BookmarksNavKey") == "Bookmarks"
+    assert publish.title("TopicDetailRoute") == "Topic detail"
     assert "changed (after step 1)" in body
     assert 'src="U/diff/r1/saved/side-by-side.gif?raw"' in body
     assert "tap “Saved”" in body
