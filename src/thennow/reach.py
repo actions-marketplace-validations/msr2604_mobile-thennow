@@ -1,0 +1,308 @@
+"""Getting from the app's first screen to a picked screen, and doing it again.
+
+A path is a list of steps that name what to touch by its label or id, never by position, so
+the same path runs on the base build and the head build (R17). Paths come, in this order
+(R11), from an earlier run, from a deep link found in source, or from the explorer: the
+model looks at the screen and picks one thing to touch at a time. Every path that works is
+saved for the next run (R12).
+
+The explorer never signs in (R13). It stops when the goal needs an account, and says so.
+"""
+
+import re
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from journey_core.errors import ConfigError, DeviceError, LLMError
+from journey_core.llm import LLM, Request, ask_with_retry
+from journey_core.screen import Element, Observation
+
+WAIT_SECONDS = 10.0             # for an element to appear (R18: wait, never sleep)
+SETTLE_SECONDS = 6.0            # for the screen to stop changing
+MAX_STEPS = 10                  # explorer moves for one screen
+MAX_CALLS = 40                  # model calls for one run: the hard token cap (section 11)
+
+
+class Phone(Protocol):
+    def observe(self, screenshot: bool = True) -> Observation: ...
+    def tap(self, x: int, y: int) -> None: ...
+    def press_back(self) -> None: ...
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, ms: int = 400) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    action: str                          # tap, back, scroll, open
+    label: str = ""                      # what the element says (text or description)
+    rid: str = ""                        # its resource id, short form
+    url: str = ""                        # for open
+    point: tuple[float, float] | None = None   # share of the screen, when nothing names it
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in asdict(self).items() if v not in ("", None)}
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> "Step":
+        point = data.get("point")
+        return Step(data["action"], data.get("label", ""), data.get("rid", ""),
+                    data.get("url", ""), tuple(point) if point else None)
+
+    def says(self) -> str:
+        if self.action == "tap":
+            return f"tap “{self.label or self.rid or 'a spot'}”"
+        if self.action == "open":
+            return f"open {self.url}"
+        return self.action
+
+
+@dataclass(slots=True)
+class Goal:
+    """The screen to reach, in words the model can match to what it sees."""
+
+    name: str
+    kind: str = "screen"
+    file: str = ""
+    texts: list[str] = field(default_factory=list)
+    chain: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class Found:
+    steps: list[Step] | None             # None: not reached
+    how: str = ""                        # saved, deep link, explorer
+    why: str = ""                        # why it was not reached
+    needs_sign_in: bool = False
+    calls: int = 0
+
+
+# ---- running steps ---------------------------------------------------------------------
+def matching(elements: tuple[Element, ...], step: Step) -> Element | None:
+    """The element a step names: same id, or same label, clickable ones first."""
+    def fits(e: Element) -> bool:
+        if step.rid and e.short_id == step.rid:
+            return not step.label or e.label.strip().lower() == step.label.lower()
+        return bool(step.label) and e.label.strip().lower() == step.label.lower()
+
+    found = [e for e in elements if fits(e) and e.area > 0]
+    found.sort(key=lambda e: (not e.clickable, e.area))
+    return found[0] if found else None
+
+
+class Runner:
+    """Runs steps on one phone, waiting for what each step needs."""
+
+    def __init__(self, phone: Phone, sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.phone = phone
+        self._sleep = sleep
+        self._clock = clock
+
+    def run(self, step: Step) -> None:
+        if step.action == "back":
+            self.phone.press_back()
+            return
+        obs = self.phone.observe(screenshot=False)
+        w, h = obs.size
+        if step.action == "scroll":
+            self.phone.swipe(w // 2, h * 3 // 4, w // 2, h // 4, 500)
+            return
+        if step.action != "tap":
+            raise DeviceError(f"unknown step {step.action!r}")
+        if step.point is not None and not (step.label or step.rid):
+            self.phone.tap(int(step.point[0] * w), int(step.point[1] * h))
+            return
+        deadline = self._clock() + WAIT_SECONDS
+        while True:
+            element = matching(obs.elements, step)
+            if element is not None:
+                self.phone.tap(*element.center)
+                return
+            if self._clock() >= deadline:
+                raise DeviceError(f"{step.says()}: not on screen after {WAIT_SECONDS:g} s")
+            self._sleep(0.4)
+            obs = self.phone.observe(screenshot=False)
+
+    def settle(self) -> bytes:
+        """A screenshot once two looks in a row are the same and nothing on screen says it
+        is loading, or the last one after SETTLE_SECONDS (a screen that keeps moving).
+        With animations off a spinner stands still, so the pictures alone cannot tell."""
+        obs = self.phone.observe(screenshot=True)
+        last = obs.png
+        deadline = self._clock() + SETTLE_SECONDS
+        while self._clock() < deadline:
+            self._sleep(0.3)
+            obs = self.phone.observe(screenshot=True)
+            if obs.png == last and not loading(obs):
+                return obs.png
+            last = obs.png
+        return last
+
+
+_LOADING = re.compile(r"loading|progress|spinner|please wait", re.IGNORECASE)
+
+
+def loading(obs: Observation) -> bool:
+    """Is something on screen a busy indicator?"""
+    return any(e.area > 0 and (e.kind in ("ProgressBar", "CircularProgressIndicator")
+                               or _LOADING.search(e.short_id) or _LOADING.search(e.label))
+               for e in obs.elements)
+
+
+# ---- finding a path ----------------------------------------------------------------------
+_SYSTEM = """\
+You drive an Android app on an emulator to reach one screen, so it can be recorded. You get
+the goal and the elements on screen now. Each turn, choose one move:
+- "tap" one element by its number,
+- "back",
+- "scroll" (down the current list),
+- "done" when the goal screen is the one in front now,
+- "give_up" when it cannot be reached.
+Never sign in, create an account, type a password, buy, send, post, delete or grant access.
+If the goal needs an account, answer give_up with needs_sign_in true. Dismiss onboarding,
+tips and permission prompts in the way, choosing the option that skips or declines. Prefer
+the shortest path: tabs, menus and buttons whose words match the goal."""
+
+_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["move", "element", "needs_sign_in", "reason"],
+    "properties": {
+        "move": {"type": "string", "enum": ["tap", "back", "scroll", "done", "give_up"]},
+        "element": {"type": "integer", "description": "for tap: the element's number; else -1"},
+        "needs_sign_in": {"type": "boolean"},
+        "reason": {"type": "string", "description": "a few words"},
+    },
+}
+
+
+def describe(goal: Goal) -> str:
+    lines = [f"Goal: the {goal.kind} `{goal.name}`."]
+    if goal.file:
+        lines.append(f"It is defined in {goal.file}.")
+    if goal.chain:
+        lines.append("Code on the way to it: " + " -> ".join(goal.chain[:6]))
+    if goal.texts:
+        lines.append("Words its code shows (some may not be on screen): "
+                     + "; ".join(f"“{t}”" for t in goal.texts[:25]))
+    return "\n".join(lines)
+
+
+def listing(obs: Observation) -> str:
+    rows = []
+    for n, e in enumerate(obs.elements):
+        if e.area <= 0 or not (e.label or e.short_id or e.actionable):
+            continue
+        flags = "".join(f for f, on in ((" tap", e.clickable), (" scroll", e.scrollable),
+                                        (" field", e.editable), (" selected", e.selected))
+                        if on)
+        rows.append(f"[{n}] {e.kind} “{e.label[:60]}” id={e.short_id or '-'}{flags}")
+    return "\n".join(rows) or "(no elements: the screen may still be loading)"
+
+
+class Explorer:
+    def __init__(self, llm: LLM, runner: Runner, budget: list[int]) -> None:
+        self.llm = llm
+        self.runner = runner
+        self.budget = budget                    # model calls left in this run, shared
+
+    def find(self, goal: Goal, start: Callable[[], None]) -> Found:
+        start()
+        steps: list[Step] = []
+        calls = 0
+        while len(steps) <= MAX_STEPS:
+            if self.budget[0] <= 0:
+                return Found(None, "explorer", "the run's model budget is used up", calls=calls)
+            self.runner.settle()
+            obs = self.runner.phone.observe(screenshot=True)
+            taken = "\n".join(f"{n}. {s.says()}" for n, s in enumerate(steps, 1)) or "none"
+            request = Request(system=_SYSTEM, prefix=describe(goal),
+                              prompt=f"Moves so far:\n{taken}\n\nOn screen now:\n{listing(obs)}",
+                              schema=_SCHEMA, images=(obs.png,) if obs.png else ())
+            self.budget[0] -= 1
+            calls += 1
+            try:
+                answer = ask_with_retry(self.llm, request).data
+            except LLMError as err:
+                return Found(None, "explorer", f"the model gave no answer: {err}", calls=calls)
+            except ConfigError as err:
+                self.budget[0] = 0                  # the same for every screen: stop asking
+                return Found(None, "explorer", str(err), calls=calls)
+            move = answer.get("move")
+            if move == "done":
+                return Found(steps, "explorer", calls=calls)
+            if move == "give_up":
+                return Found(None, "explorer", str(answer.get("reason", ""))[:200],
+                             needs_sign_in=bool(answer.get("needs_sign_in")), calls=calls)
+            step = self._step(move, answer.get("element", -1), obs)
+            if step is None:
+                return Found(None, "explorer", f"the model chose an element that is not "
+                             f"there ({answer.get('element')})", calls=calls)
+            try:
+                self.runner.run(step)
+            except DeviceError as err:
+                return Found(None, "explorer", str(err), calls=calls)
+            steps.append(step)
+        return Found(None, "explorer", f"not reached in {MAX_STEPS} moves", calls=calls)
+
+    @staticmethod
+    def _step(move: object, index: object, obs: Observation) -> Step | None:
+        if move in ("back", "scroll"):
+            return Step(str(move))
+        if not isinstance(index, int) or not 0 <= index < len(obs.elements):
+            return None
+        e = obs.elements[index]
+        if e.label or e.short_id:
+            return Step("tap", e.label.strip()[:80], e.short_id)
+        w, h = obs.size
+        x, y = e.center
+        return Step("tap", point=(round(x / w, 3), round(y / h, 3)))
+
+
+# ---- words a screen shows, from its source ---------------------------------------------
+_LITERAL = re.compile(r'"([^"\\\n]{3,40})"')
+_RES = re.compile(r"\bR\.string\.(\w+)|stringResource\(\s*(?:id\s*=\s*)?(?:\w+\.)*R\.string\.(\w+)")
+_STRING_XML = re.compile(r'<string name="(\w+)"[^>]*>([^<]{1,60})</string>')
+
+
+def texts(root: Path, files: list[str], strings: dict[str, str] | None = None) -> list[str]:
+    """Words the code of `files` puts on screen: its literals and its string resources."""
+    found: list[str] = []
+    table = strings if strings is not None else string_table(root)
+    for rel in files:
+        path = root / rel
+        if not path.is_file():
+            continue
+        code = path.read_text(encoding="utf-8", errors="ignore")
+        for m in _RES.finditer(code):
+            value = table.get(m.group(1) or m.group(2) or "")
+            if value:
+                found.append(value)
+        for m in _LITERAL.finditer(code):
+            word = m.group(1).strip()
+            if re.search(r"[A-Za-z]{2}", word) and not re.search(r"[/\\.:_]\w|^\w+$", word):
+                found.append(word)
+    return list(dict.fromkeys(found))
+
+
+def string_table(root: Path) -> dict[str, str]:
+    table: dict[str, str] = {}
+    for xml in root.glob("**/src/main/res/values/strings.xml"):
+        for m in _STRING_XML.finditer(xml.read_text(encoding="utf-8", errors="ignore")):
+            table.setdefault(m.group(1), m.group(2).replace("\\'", "'"))
+    return table
+
+
+def related_files(root: Path, name: str, exts: tuple[str, ...]) -> list[str]:
+    """Files named after a screen: `BookmarksNavKey` -> BookmarksScreen.kt, Bookmarks*.kt."""
+    stem = re.sub(r"(?:NavKey|Key|Route|Destination|Screen|View|Controller|Page)$", "", name)
+    if len(stem) < 3:
+        return []
+    out = []
+    for ext in exts:
+        for path in root.glob(f"**/{stem}*{ext}"):
+            rel = path.relative_to(root)
+            if not any(p in {"build", "test", "androidTest", ".git"} for p in rel.parts):
+                out.append(str(rel))
+    return sorted(out)[:6]
