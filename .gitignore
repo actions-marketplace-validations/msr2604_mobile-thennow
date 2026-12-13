@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.DS_Store
+
+# keys and settings that stay on one machine
+.env
+*.env
+
+# coding agents' own files and git worktrees
+.claude/

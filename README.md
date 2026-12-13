@@ -6,7 +6,15 @@ thennow reads a PR's diff, finds the screens it touches, records the same journe
 base build and the PR build, and posts both side by side on the PR. It runs on your own
 machine with a headless emulator or simulator.
 
-**Status:** planning. No code yet. V1 records signed-out screens only.
+**Status:** Phase 0, the screen finder, works without a device. It names the screens a
+diff may change; recording comes next. V1 records signed-out screens only.
+
+```bash
+make setup
+.venv/bin/thennow screens --pr 123          # or --diff BASE..HEAD
+```
+
+Results on 30 real pull requests: [docs/eval/phase-0.md](docs/eval/phase-0.md).
 
 - [REQUIREMENTS.md](REQUIREMENTS.md): what it must do
 - [ROADMAP.md](ROADMAP.md): versions and build order

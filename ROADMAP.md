@@ -26,6 +26,10 @@ Built in phases so the riskiest parts are proven first. V1 is released when all 
 dependency-bump case, no result lists more than 5 screens, and every screen-file edit is a
 clean hit. Under 30 s per PR.
 
+**Status (2026-12-10):** built on branch `phase-0-screen-finder`. 0 missed, 2 false alarms on
+no-visible-change PRs, slowest PR 13.5 s, 5 of 7 screen edits clean. Flutter is not read yet.
+Details: [docs/eval/phase-0.md](docs/eval/phase-0.md).
+
 ### Phase 1: Android end to end (Compose)
 
 - Headless emulator setup, start, stop and snapshot
