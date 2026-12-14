@@ -126,7 +126,9 @@ def render(run: dict[str, Any], url: Any, places: dict[str, str]) -> str:
     lines = [MARKER, "### thennow: before and after", "",
              f"`{run['base'][:7]}` → `{run['head'][:7]}` · {run['platform']}"
              + (f" · {run['variant']}" if run.get("variant") else "")
-             + f" · {_class_words(run['pr_class'])}", ""]
+             + f" · {_class_words(run['pr_class'])}"
+             + (" · recorded from a local checkout with uncommitted work"
+                if run.get("local") else ""), ""]
     if alarms:
         lines += ["**Unexpected change:** these screens changed, but the finder says this PR "
                   "does not touch them.", "",

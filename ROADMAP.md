@@ -175,6 +175,21 @@ controls for PRs where the finder picks nothing.
 
 **Exit:** an agent can produce a posted comment with no human setup on a supported app.
 
+Build order (plan, 2026-12-14):
+
+1. `thennow verify`: records the work in the checkout as it is, committed or not, against
+   where the branch left the default branch. It posts on the branch's open PR, or writes a
+   local page. `--json` gives a summary an agent can read; the exit code says "unexpected
+   change" and "could not verify" apart from success (fail closed).
+2. Claude Code skill: when to run `verify`, running it in the background (a run takes
+   minutes), and how to report the result without claiming more than it shows.
+3. MCP server (`thennow mcp`, stdio): `verify_start` returns a run id at once,
+   `verify_status` reports progress and the result, so no tool call has to wait 20 minutes.
+4. Pre-push hook (`thennow hook install`): starts `verify` in the background, never blocks
+   the push, and posts when the PR exists.
+5. Watch mode: builds and records the base while the developer works.
+6. CI mode and the IDE button, after the above has been used for a while.
+
 ## V4: Team memory
 
 - Shared cache of saved paths and noise masks, in storage the team owns

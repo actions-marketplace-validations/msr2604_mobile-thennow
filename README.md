@@ -35,6 +35,26 @@ image, and Java 17. To reach a screen no earlier run saved a path for, it asks C
 through the Claude Code CLI, which must be signed in (`claude auth login`); no API key is
 used. Paths that work are saved, so later runs replay them without the model.
 
+Some apps need a build setting to work signed out, for example Lichess debug builds talk
+to a test server unless built with
+`--build-arg=--dart-define=LICHESS_HOST=lichess.org`.
+
+### For coding agents (V3, in progress)
+
+```bash
+.venv/bin/thennow verify --json result.json # the checkout as it is, uncommitted work too
+.venv/bin/thennow start                     # the same in the background; then:
+.venv/bin/thennow status                    # running, done (with the result) or failed
+.venv/bin/thennow hook install              # start verify on every git push, never blocking
+.venv/bin/thennow mcp                       # verify_start / verify_status over MCP (stdio)
+```
+
+`verify` compares the checkout with where the branch left the default branch, posts on the
+branch's open PR (or writes a local page), and fails closed: exit 0 done, 3 unexpected
+change, 4 could not verify. To give Claude Code the tools, add the server
+(`claude mcp add thennow -- /path/to/.venv/bin/thennow mcp`) and copy
+[skills/thennow](skills/thennow/SKILL.md) into `.claude/skills/`.
+
 Results on 30 real pull requests: [docs/eval/phase-0.md](docs/eval/phase-0.md).
 
 - [REQUIREMENTS.md](REQUIREMENTS.md): what it must do

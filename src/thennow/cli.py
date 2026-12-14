@@ -2,6 +2,8 @@
 
 - `thennow screens` names the screens a pull request or a diff may change.
 - `thennow run` records them before and after, and posts one PR comment.
+- `thennow verify` does the same for the work in a checkout, committed or not (for agents).
+- `thennow mcp` serves verify to a coding agent as background jobs (MCP over stdio).
 - `thennow doctor` says what the machine still needs.
 - `thennow clean` removes what thennow keeps in ~/.thennow.
 """
@@ -9,6 +11,7 @@
 import argparse
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,16 +20,34 @@ from pathlib import Path
 
 from mobile_screen_graph import SetupError
 
-from thennow import __version__, finder, gitio, publish
+from thennow import __version__, agent, finder, gitio, publish
 from thennow.build.gradle import java_home
 from thennow.device.android import avds, sdk_root, tool
 from thennow.reach import Step
 from thennow.report import render
-from thennow.run import Recorder, remove_media
+from thennow.run import (
+    CONTROL,
+    CONTROLS,
+    UNEXPECTED,
+    UNVERIFIED,
+    Recorder,
+    Run,
+    outcome,
+    remove_media,
+)
 from thennow.workspace import Workspace
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return _command(args)
+    except SetupError as err:
+        print(f"thennow: {err}", file=sys.stderr)
+        return 2
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="thennow",
         description="Before and after videos of the mobile screens a pull request changes.")
@@ -59,30 +80,34 @@ def main(argv: list[str] | None = None) -> int:
     what = run.add_mutually_exclusive_group(required=True)
     what.add_argument("--pr", type=int, metavar="NUMBER", help="a pull request (needs gh)")
     what.add_argument("--diff", metavar="BASE..HEAD", help="two commits of this repository")
-    run.add_argument("--repo", type=Path, default=Path(), help="the app's repository")
-    run.add_argument("--platform", choices=["android", "ios"])
-    run.add_argument("--framework")
-    run.add_argument("--subdir", default="")
-    run.add_argument("--avd", default="", help="the emulator to use (default: the first one)")
-    run.add_argument("--setup", default="", metavar="COMMAND",
-                     help="the project's own command that prepares a fresh copy for "
-                          "building, run in thennow's copy (for example scripts/setup ci)")
-    run.add_argument("--build-arg", action="append", default=[], metavar="ARG",
-                     help="one more argument for the build tool (flutter build, Gradle or "
-                          "xcodebuild); repeat for more. Give it as --build-arg=ARG, for "
-                          "example --build-arg=--dart-define=LICHESS_HOST=lichess.org")
-    run.add_argument("--no-noise-check", action="store_true",
-                     help="record the base build once, not twice (faster; a clock or a live "
-                          "feed then counts as a change)")
-    run.add_argument("--controls", type=int, default=2, metavar="N",
-                     help="also replay N screens the change should not touch, as an alarm "
-                          "(only screens with a saved path; 0 turns it off)")
-    run.add_argument("--no-post", action="store_true",
-                     help="write a local page instead of posting")
+    _record_options(run)
     run.add_argument("--comment-on", metavar="OWNER/REPO#N",
                      help="post on this pull request instead of the one recorded")
     run.add_argument("--keep", action="store_true",
                      help="keep the local videos after a confirmed upload")
+
+    verify = commands.add_parser(
+        "verify", help="record the work in this checkout, committed or not, before and after",
+        description="For a coding agent or a developer: compare the checkout as it is "
+                    "(uncommitted and new files too) with where the branch left the default "
+                    "branch. Posts on the branch's open pull request, or writes a local page. "
+                    "Exit code: 0 done, 3 unexpected change, 4 could not verify, 2 error.")
+    _verify_options(verify)
+    verify.add_argument("--json", type=Path, metavar="FILE",
+                        help="also write a summary here, for an agent to read")
+    start = commands.add_parser(
+        "start", help="start `verify` in the background and return at once",
+        description="Start `thennow verify` as a job; `thennow status` says how it is doing. "
+                    "One job runs at a time.")
+    _verify_options(start)
+    status = commands.add_parser("status", help="how a background job is doing")
+    status.add_argument("job", nargs="?", default="", help="the job id (default: the latest)")
+    hook = commands.add_parser(
+        "hook", help="start `verify` on every git push, in the background",
+        description="Install a pre-push hook that starts `thennow verify --committed` as a "
+                    "background job with these options. It never blocks or fails the push.")
+    hook.add_argument("action", choices=["install", "remove"])
+    _verify_options(hook)
 
     path = commands.add_parser(
         "path", help="show the saved paths to screens, or save one by hand",
@@ -100,26 +125,90 @@ def main(argv: list[str] | None = None) -> int:
                       help="the screen is the one the app opens on: no steps")
     path.add_argument("--forget", action="store_true", help="remove the saved path")
 
+    commands.add_parser("mcp", help="serve verify_start and verify_status to a coding agent "
+                                    "(MCP over stdio)")
     commands.add_parser("doctor", help="check the tools a run needs")
     clean = commands.add_parser("clean", help="remove what thennow keeps in ~/.thennow")
     clean.add_argument("--days", type=int, default=7,
                        help="remove runs older than this (default 7)")
     clean.add_argument("--all", action="store_true",
                        help="also remove copies of repositories, builds and saved paths")
-    args = parser.parse_args(argv)
-    try:
-        if args.command == "run":
-            return _run(args)
-        if args.command == "doctor":
-            return _doctor()
-        if args.command == "path":
-            return _path(args)
-        if args.command == "clean":
-            return _clean(args.days, args.all)
-        return _screens(args)
-    except SetupError as err:
-        print(f"thennow: {err}", file=sys.stderr)
-        return 2
+    return parser
+
+
+def _command(args: argparse.Namespace) -> int:
+    if args.command == "run":
+        return _run(args)
+    if args.command == "verify":
+        return _verify(args)
+    if args.command == "start":
+        job = agent.Jobs(finder.HOME).start(args.repo.resolve(), _verify_argv(args))
+        print(f"started job {job}: `thennow status {job}` says how it is doing")
+        return 0
+    if args.command == "status":
+        print(json.dumps(agent.Jobs(finder.HOME).status(args.job), indent=2))
+        return 0
+    if args.command == "hook":
+        return _hook(args)
+    if args.command == "mcp":
+        agent.serve(agent.Jobs(finder.HOME))
+        return 0
+    if args.command == "doctor":
+        return _doctor()
+    if args.command == "path":
+        return _path(args)
+    if args.command == "clean":
+        return _clean(args.days, args.all)
+    return _screens(args)
+
+
+def _verify_options(cmd: argparse.ArgumentParser) -> None:
+    """The options of `verify`, also taken by `start` and `hook`."""
+    cmd.add_argument("--base", default="", metavar="BRANCH",
+                     help="compare with where the branch left this one (default: the "
+                          "remote's default branch)")
+    _record_options(cmd)
+    cmd.add_argument("--committed", action="store_true",
+                     help="record the last commit only, not uncommitted work")
+    cmd.add_argument("--keep", action="store_true",
+                     help="keep the local videos after a confirmed upload")
+
+
+def _verify_argv(args: argparse.Namespace) -> list[str]:
+    """`args` back as `thennow verify` options, without --repo."""
+    out = agent.options(args.platform or "", args.base, args.setup, args.build_arg,
+                        not args.no_post, args.committed)
+    out += ["--framework", args.framework] if args.framework else []
+    out += ["--subdir", args.subdir] if args.subdir else []
+    out += ["--avd", args.avd] if args.avd else []
+    out += ["--no-noise-check"] if args.no_noise_check else []
+    out += [f"--controls={args.controls}"] if args.controls != CONTROLS else []
+    out += ["--keep"] if args.keep else []
+    return out
+
+
+def _record_options(cmd: argparse.ArgumentParser) -> None:
+    """The options `run` and `verify` share."""
+    cmd.add_argument("--repo", type=Path, default=Path(), help="the app's repository")
+    cmd.add_argument("--platform", choices=["android", "ios"])
+    cmd.add_argument("--framework")
+    cmd.add_argument("--subdir", default="")
+    cmd.add_argument("--avd", default="", help="the emulator to use (default: the first one)")
+    cmd.add_argument("--setup", default="", metavar="COMMAND",
+                     help="the project's own command that prepares a fresh copy for "
+                          "building, run in thennow's copy (for example scripts/setup ci)")
+    cmd.add_argument("--build-arg", action="append", default=[], metavar="ARG",
+                     help="one more argument for the build tool (flutter build, Gradle or "
+                          "xcodebuild); repeat for more. Give it as --build-arg=ARG, for "
+                          "example --build-arg=--dart-define=LICHESS_HOST=lichess.org")
+    cmd.add_argument("--no-noise-check", action="store_true",
+                     help="record the base build once, not twice (faster; a clock or a live "
+                          "feed then counts as a change)")
+    cmd.add_argument("--controls", type=int, default=2, metavar="N",
+                     help="also replay N screens the change should not touch, as an alarm "
+                          "(only screens with a saved path; 0 turns it off)")
+    cmd.add_argument("--no-post", action="store_true",
+                     help="write a local page instead of posting")
 
 
 def _commits(args: argparse.Namespace, repo: Path) -> tuple[str, str, str]:
@@ -151,28 +240,93 @@ def _run(args: argparse.Namespace) -> int:
     if target is None and not args.no_post:
         print("thennow: no pull request to post on: writing a local page "
               "(give --pr or --comment-on to post)")
+    _record(args, repo, base, head, title, args.pr, target)
+    return 0
+
+
+def _verify(args: argparse.Namespace) -> int:
+    repo: Path = args.repo.resolve()
+    base = gitio.fork_point(repo, args.base)
+    head = gitio.resolve(repo, "HEAD") if args.committed else gitio.snapshot(repo)
+    pr = None if args.no_post else gitio.branch_pull_request(repo)
+    target = (publish.repo_name(repo), pr) if pr is not None else None
+    print(f"thennow verify: {base[:10]}..{head[:10]}"
+          + (f", posting on #{pr}" if pr is not None else ", writing a local page"))
+    local = head != gitio.resolve(repo, "HEAD")
+    run, where = _record(args, repo, base, head, "", pr, target, local)
+    result = outcome(run)
+    print(f"result: {result}")
+    if args.json is not None:
+        summary = {"result": result, "base": run.base, "head": run.head, "pr": pr,
+                   "report" if target is None else "comment": where,
+                   "screens": [{"name": j.name, "control": j.kind == CONTROL,
+                                "status": j.status, "detail": j.detail}
+                               for j in run.journeys],
+                   "skipped": run.skipped}
+        args.json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return {UNEXPECTED: 3, UNVERIFIED: 4}.get(result, 0)
+
+
+def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: str,
+            pr: int | None, target: tuple[str, int] | None,
+            local: bool = False) -> tuple[Run, str]:
+    """Record, then post on `target` or write a local page: the comment's or page's place."""
     recorder = Recorder(finder.HOME, repo, avd=args.avd, setup=args.setup,
                         noise=not args.no_noise_check, controls=args.controls,
                         build_args=args.build_arg)
     run, folder = recorder.record(base, head, args.platform or "", args.framework or "",
-                                  args.subdir, args.pr, title)
+                                  args.subdir, pr, title)
+    run.local = local
     data = run.to_dict()
     for j in run.journeys:
-        tag = " [control]" if j.kind == "control" else ""
+        tag = " [control]" if j.kind == CONTROL else ""
         print(f"  {j.name}{tag}: {j.status}" + (f" ({j.detail})" if j.detail else ""))
     if target is None or args.no_post:
         page = publish.page(data, folder)
         print(f"report: {page}")
-        return 0
-    name, pr = target
+        return run, str(page)
+    name, number = target
     places = publish.upload(data, folder, name, finder.HOME / "upload")
-    url = publish.comment(data, places, name, pr)
+    url = publish.comment(data, places, name, number)
     shutil.rmtree(finder.HOME / "upload", ignore_errors=True)
     print(f"posted: {url}")
     if not args.keep:
         remove_media(folder)                # the upload is confirmed (R27)
         print(f"local videos removed; the report stays in {folder}")
+    return run, str(url)
+
+
+HOOK_MARK = "# thennow pre-push hook"
+
+
+def _hook(args: argparse.Namespace) -> int:
+    repo: Path = args.repo.resolve()
+    hooks = Path(gitio.run("git", "rev-parse", "--git-path", "hooks", cwd=repo).strip())
+    hook = (hooks if hooks.is_absolute() else repo / hooks) / "pre-push"
+    ours = hook.exists() and HOOK_MARK in hook.read_text(encoding="utf-8", errors="replace")
+    if args.action == "remove":
+        if ours:
+            hook.unlink()
+            print(f"removed {hook}")
+        else:
+            print("no thennow pre-push hook here")
+        return 0
+    if hook.exists() and not ours:
+        raise SetupError(f"{hook} exists and is not thennow's: add this line to it instead: "
+                         f"{_hook_line(repo, args)}")
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f"#!/bin/sh\n{HOOK_MARK}: records the pushed commit in the background; "
+                    "never blocks the push.\n" + _hook_line(repo, args) + "\nexit 0\n",
+                    encoding="utf-8")
+    hook.chmod(0o755)
+    print(f"installed {hook}")
     return 0
+
+
+def _hook_line(repo: Path, args: argparse.Namespace) -> str:
+    argv = [sys.executable, "-m", "thennow", "start", "--repo", str(repo), "--committed",
+            *[a for a in _verify_argv(args) if a != "--committed"]]
+    return " ".join(shlex.quote(a) for a in argv) + " >/dev/null 2>&1 || true"
 
 
 def _target(args: argparse.Namespace, repo: Path) -> tuple[str, int] | None:

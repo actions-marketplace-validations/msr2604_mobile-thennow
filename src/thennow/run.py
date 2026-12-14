@@ -93,6 +93,7 @@ class Run:
     journeys: list[Journey] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)        # picks not recorded, and why
     notes: list[str] = field(default_factory=list)
+    local: bool = False          # head is the checkout with uncommitted work (thennow verify)
     app: str = ""
     variant: str = ""
     seconds: dict[str, float] = field(default_factory=dict)
@@ -608,3 +609,23 @@ def remove_media(folder: Path) -> None:
             shutil.rmtree(child, ignore_errors=True)
         elif child.name != "report.json":
             child.unlink(missing_ok=True)
+
+
+# ---- what a run showed, in one word (for `thennow verify`) -----------------------------
+NO_SCREEN = "no screen affected"
+UNVERIFIED = "could not verify"
+
+
+def outcome(run: Run) -> str:
+    """Fail closed: "no visible change" only when a screen the change reaches was compared,
+    and a control that changed outranks everything."""
+    if any(j.status == UNEXPECTED for j in run.journeys):
+        return UNEXPECTED
+    picks = [j for j in run.journeys if j.kind != CONTROL]
+    if not picks:
+        return UNVERIFIED if run.skipped else NO_SCREEN     # picks past the cap: not none
+    if any(j.status in (CHANGED, NEW) for j in picks):
+        return CHANGED
+    if any(j.status == SAME for j in picks):
+        return SAME
+    return UNVERIFIED
