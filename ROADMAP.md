@@ -147,6 +147,24 @@ No AI is used. No verdict on intent.
 
 **Exit:** fewer than 1 false alarm in 20 PRs on the evaluation set.
 
+**Status (2026-12-14): done.** Screenshots are compared in 16 px blocks (one ffmpeg call,
+under 0.1 s a pair); changed blocks that touch join into a box, and boxes that overlap
+merge. Each changed step gets a picture with red boxes, in the local page and linked from
+the comment. Noise: base is recorded again after head (base, head, base), and when a step
+differs, base and head once more each; what differs between recordings of the same build
+is left out, and a change must show again. A step where more than half the screen changes
+by itself is "not compared". `--no-noise-check` turns this off. The alarm: up to 2 screens
+with a saved path that the finder says the PR does not reach are replayed too
+(`--controls N`); if one changes, the comment opens with "Unexpected change".
+
+Exit evaluation ([v2-check.md](docs/eval/v2-check.md)): 20 merged PRs from Lichess,
+Wikipedia, BlueWallet and Now in Android, 41 screens compared (25 of them controls),
+**0 false alarms** in the final run. The first runs gave 2 (a feed that changed at midnight,
+a chess engine's varying arrow); both were fixed on this set, so a fresh set should confirm
+it. The run also fixed `--pr` on shallow clones, a stale Flutter build, and an explorer that
+created a wallet to reach a screen. Left for later: reaching more screens signed out, and
+controls for PRs where the finder picks nothing.
+
 ## V3: Agents and habits
 
 - MCP server and a Claude Code skill, so an agent can run `thennow verify` and attach proof

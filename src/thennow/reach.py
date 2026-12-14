@@ -209,6 +209,8 @@ the goal and the elements on screen now. Each turn, choose one move:
 - "done" when the goal screen is the one in front now,
 - "give_up" when it cannot be reached.
 Never sign in, create an account, type a password, buy, send, post, delete or grant access.
+Never create, add, import or restore a wallet, profile or anything else that holds keys,
+money or personal data: a screen that needs one counts as needing an account.
 If the goal needs an account, answer give_up with needs_sign_in true. Dismiss onboarding,
 tips and permission prompts in the way, choosing the option that skips or declines. Prefer
 the shortest path: tabs, menus and buttons whose words match the goal. Stay inside the app:

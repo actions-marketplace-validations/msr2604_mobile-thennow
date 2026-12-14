@@ -18,9 +18,9 @@ from thennow import gitio
 
 MARKER = "<!-- thennow -->"
 BRANCH = "thennow-media"
-_MEDIA = ("gif", "side", "before", "after")
-_ORDER = {"changed": 0, "new on head": 1, "not compared": 2, "could not reach": 3,
-          "needs sign-in": 4, "no visible change": 5}
+_MEDIA = ("gif", "side", "before", "after", "changes")
+_ORDER = {"unexpected change": -1, "changed": 0, "new on head": 1, "not compared": 2,
+          "could not reach": 3, "needs sign-in": 4, "no visible change": 5}
 
 
 def gh() -> str:
@@ -117,13 +117,22 @@ def _url(repo: str, rel: str, raw: bool) -> str:
 def render(run: dict[str, Any], url: Any, places: dict[str, str]) -> str:
     """The comment, as Markdown. `url(rel, raw)` turns a place on the media branch into a
     link."""
-    journeys = sorted(run["journeys"], key=lambda j: _ORDER.get(j["status"], 9))
+    every = sorted(run["journeys"], key=lambda j: _ORDER.get(j["status"], 9))
+    alarms = [j for j in every if j["status"] == "unexpected change"]
+    checked = [j for j in every if j.get("kind") == "control" and j not in alarms]
+    journeys = [j for j in every if j.get("kind") != "control"]
     shown = [j for j in journeys if j["status"] != "no visible change"]
     quiet = [j for j in journeys if j["status"] == "no visible change"]
     lines = [MARKER, "### thennow: before and after", "",
              f"`{run['base'][:7]}` → `{run['head'][:7]}` · {run['platform']}"
              + (f" · {run['variant']}" if run.get("variant") else "")
              + f" · {_class_words(run['pr_class'])}", ""]
+    if alarms:
+        lines += ["**Unexpected change:** these screens changed, but the finder says this PR "
+                  "does not touch them.", "",
+                  "| Screen | Why | Status | Before → after |", "|---|---|---|---|"]
+        lines += [_row(j, url, places) for j in alarms]
+        lines.append("")
     if not journeys:
         lines += ["No screen is expected to change, so nothing was recorded.", ""]
     if shown:
@@ -135,6 +144,9 @@ def render(run: dict[str, Any], url: Any, places: dict[str, str]) -> str:
                   "| Screen | Why | Status | Before → after |", "|---|---|---|---|"]
         lines += [_row(j, url, places) for j in quiet]
         lines += ["", "</details>", ""]
+    if checked:
+        lines += ["Also replayed as a check, expected unchanged: "
+                  + "; ".join(f"{title(j['name'])} ({j['status']})" for j in checked), ""]
     if run.get("skipped"):
         lines += ["Not recorded: " + "; ".join(run["skipped"]), ""]
     secs = run.get("seconds", {})
@@ -163,6 +175,9 @@ def _row(j: dict[str, Any], url: Any, places: dict[str, str]) -> str:
         media += f" [video]({url(side, False)})"
     elif after:
         media += f" [after]({url(after, False)})"
+    changes = places.get(f"{j['name']}/changes")
+    if changes:
+        media += f" [what changed]({url(changes, True)})"
     steps = " → ".join(_step_words(s) for s in j.get("steps", [])) or "app start"
     return (f"| **{_cell(title(j['name']))}**<br><sub>`{_cell(j['name'])}` · {_cell(steps)}"
             f"</sub> | {_cell(j['why'])} "
@@ -207,8 +222,13 @@ def page(run: dict[str, Any], folder: Path) -> Path:
             f'<figure><video src="{html.escape(_rel(j["files"][k], folder))}"'
             f' controls muted loop width="300"></video><figcaption>{k}</figcaption></figure>'
             for k in ("before", "after") if j["files"].get(k))
+        if j["files"].get("changes"):
+            vids += (f'<figure><img src="{html.escape(_rel(j["files"]["changes"], folder))}"'
+                     ' width="300"><figcaption>what changed</figcaption></figure>')
         steps = " → ".join(_step_words(s) for s in j.get("steps", [])) or "app start"
-        rows.append(f"<section><h2>{html.escape(title(j['name']))}</h2><p>{html.escape(j['why'])}"
+        tag = " (control)" if j.get("kind") == "control" else ""
+        rows.append(f"<section><h2>{html.escape(title(j['name']) + tag)}</h2>"
+                    f"<p>{html.escape(j['why'])}"
                     f" · <b>{html.escape(j['status'])}</b> {html.escape(j.get('detail', ''))}"
                     f"</p><p><small>{html.escape(steps)}</small></p>"
                     f"<div class=pair>{vids or '<i>no video</i>'}</div></section>")

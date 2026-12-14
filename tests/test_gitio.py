@@ -1,4 +1,8 @@
-from thennow.gitio import parse_diff
+import subprocess
+from pathlib import Path
+
+from thennow.gitio import _need, has_commit, parse_diff
+from thennow.workspace import Workspace
 
 DIFF = """\
 diff --git a/app/Home.kt b/app/Home.kt
@@ -65,3 +69,48 @@ def test_a_path_with_a_space_loses_the_tab_git_adds() -> None:
         "+new\n"
     )
     assert [c.path for c in parse_diff(text)] == ["App Onboarding/Step.swift"]
+
+
+def test_a_shallow_merge_commit_gets_its_parent(tmp_path: Path) -> None:
+    def git(*args: str, cwd: Path) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout.strip()
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", cwd=origin)
+    for n in range(3):
+        (origin / "f").write_text(str(n))
+        git("add", "f", cwd=origin)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", str(n), cwd=origin)
+    head = git("rev-parse", "HEAD", cwd=origin)
+    clone = tmp_path / "clone"
+    git("clone", "-q", "--depth", "1", f"file://{origin}", str(clone), cwd=tmp_path)
+    assert has_commit(clone, head)
+    assert not has_commit(clone, f"{head}^1")
+    _need(clone, head, 1, parent=True)
+    assert has_commit(clone, f"{head}^1")
+
+
+def test_a_shallow_repository_copy_gets_a_commit_on_no_branch(tmp_path: Path) -> None:
+    def git(*args: str, cwd: Path) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", cwd=origin)
+    for n in range(2):
+        (origin / "f").write_text(str(n))
+        git("add", "f", cwd=origin)
+        git("commit", "-qm", str(n), cwd=origin)
+    git("checkout", "-q", "-b", "pr", cwd=origin)
+    (origin / "f").write_text("pr")
+    git("commit", "-qam", "pr", cwd=origin)
+    pr = git("rev-parse", "HEAD", cwd=origin)
+    git("checkout", "-q", "main", cwd=origin)
+    git("update-ref", "refs/pull/1/head", pr, cwd=origin)
+    git("branch", "-qD", "pr", cwd=origin)
+    repo = tmp_path / "repo"
+    git("clone", "-q", "--depth", "1", f"file://{origin}", str(repo), cwd=tmp_path)
+    _need(repo, pr, 1, parent=True)
+    src = Workspace(tmp_path / "home", repo).checkout(pr)
+    assert (src / "f").read_text() == "pr"

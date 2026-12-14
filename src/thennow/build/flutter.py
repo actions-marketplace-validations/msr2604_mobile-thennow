@@ -173,8 +173,9 @@ def build(root: Path, sdk: Path, log: Path) -> Apk:
     """Fetch the packages and build the profile APK of the app at `root`."""
     flutter = tool(*pinned(root))
     chosen = flavor(root)
-    seconds = _run(root, [[flutter, "pub", "get"], command(root, flutter, chosen)],
-                   environment(flutter, sdk), log)
+    seconds = _run_clean(root, flutter, [[flutter, "pub", "get"],
+                                         command(root, flutter, chosen)],
+                         environment(flutter, sdk), log)
     name = f"{chosen}Profile" if chosen else "profile"
     return gradle.apk_in(root / "build" / "app" / "outputs" / "apk", name, seconds)
 
@@ -185,9 +186,26 @@ def build_ios(root: Path, log: Path) -> xcode.App:
         raise SetupError("this Flutter app has no ios folder")
     flutter = tool(*pinned(root))
     chosen = ios_flavor(root)
-    seconds = _run(root, [[flutter, "pub", "get"], ios_command(root, flutter, chosen)],
-                   environment(flutter), log)
+    seconds = _run_clean(root, flutter, [[flutter, "pub", "get"],
+                                         ios_command(root, flutter, chosen)],
+                         environment(flutter), log)
     return xcode.app_in(root / "build" / "ios" / "iphonesimulator", "Runner", seconds)
+
+
+def _run_clean(root: Path, flutter: str, cmds: list[list[str]], env: dict[str, str],
+               log: Path) -> float:
+    """Build on what the last build left, which is fast; if that fails, once more from
+    clean: files from a build of another commit (another plugin version) can break it."""
+    try:
+        return _run(root, cmds, env, log)
+    except TookTooLong:
+        raise
+    except SetupError:
+        return _run(root, [[flutter, "clean"], *cmds], env, log)
+
+
+class TookTooLong(SetupError):
+    """A build step ran past BUILD_TIMEOUT; building again would take as long."""
 
 
 def _run(root: Path, cmds: list[list[str]], env: dict[str, str], log: Path) -> float:
@@ -202,7 +220,7 @@ def _run(root: Path, cmds: list[list[str]], env: dict[str, str], log: Path) -> f
                                       stderr=subprocess.STDOUT, timeout=BUILD_TIMEOUT,
                                       check=False)
             except subprocess.TimeoutExpired:
-                raise SetupError(f"{' '.join(cmd[1:])} took longer than "
+                raise TookTooLong(f"{' '.join(cmd[1:])} took longer than "
                                  f"{BUILD_TIMEOUT // 60} min") from None
             if done.returncode:
                 tail = log.read_text(encoding="utf-8", errors="ignore").strip().splitlines()

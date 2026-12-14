@@ -45,6 +45,10 @@ class Workspace:
             # repository's objects, so commits made since it was copied must be fetched.
             gitio.run("git", "fetch", "--quiet", "--update-shallow", "origin",
                       "+refs/heads/*:refs/remotes/origin/*", "HEAD", cwd=self.src)
+        if not gitio.has_commit(self.src, f"{commit}^{{commit}}"):
+            # a pull request's commit is on no branch of the repository: ask for it by id
+            gitio.run("git", "fetch", "--quiet", "--update-shallow", "origin", commit,
+                      cwd=self.src)
         gitio.run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=self.src)
         gitio.run("git", "clean", "-fdq", cwd=self.src)
         return self.src

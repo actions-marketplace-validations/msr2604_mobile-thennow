@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -182,3 +183,18 @@ def test_ios_flavor_needs_a_scheme_of_that_name(tmp_path: Path) -> None:
     cmd = flutter.ios_command(tmp_path, "flutter", "dev")
     assert cmd[2:5] == ["ios", "--simulator", "--debug"]
     assert cmd[cmd.index("--flavor") + 1] == "dev"
+
+
+def test_a_failed_build_is_tried_once_more_from_clean(tmp_path: Path,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[list[str]] = []
+
+    def run(cmd: list[str], **_k: object) -> subprocess.CompletedProcess[str]:
+        ran.append(cmd[1:])
+        broken = cmd[1:2] == ["build"] and ["clean"] not in ran
+        return subprocess.CompletedProcess(cmd, 1 if broken else 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    steps = [["flutter", "pub", "get"], ["flutter", "build", "apk"]]
+    flutter._run_clean(tmp_path, "flutter", steps, {}, tmp_path / "build.log")
+    assert ran == [["pub", "get"], ["build", "apk"], ["clean"], ["pub", "get"], ["build", "apk"]]

@@ -127,7 +127,7 @@ def pull_request(repo: Path, number: int) -> tuple[str, str, str]:
     title = str(data.get("title") or "")
     merged = (data.get("mergeCommit") or {}).get("oid")
     if merged:
-        _need(repo, merged, number)
+        _need(repo, merged, number, parent=True)
         return resolve(repo, f"{merged}^1"), merged, title
     head, base = str(data["headRefOid"]), str(data["baseRefOid"])
     _need(repo, head, number)
@@ -136,8 +136,11 @@ def pull_request(repo: Path, number: int) -> tuple[str, str, str]:
     return fork, head, title
 
 
-def _need(repo: Path, commit: str, number: int) -> None:
-    if has_commit(repo, commit):
+def _need(repo: Path, commit: str, number: int, parent: bool = False) -> None:
+    """Fetch `commit` if the clone lacks it, and with `parent` its first parent too: in a
+    shallow clone a commit can be at the cut, there without the commit before it."""
+    want = f"{commit}^1" if parent else commit
+    if has_commit(repo, want):
         return
     # a clone that is already shallow stays shallow; a full one is never cut short
     shallow = run("git", "rev-parse", "--is-shallow-repository", cwd=repo).strip() == "true"
@@ -147,7 +150,7 @@ def _need(repo: Path, commit: str, number: int) -> None:
             run("git", "fetch", "--quiet", "--no-tags", *depth, "origin", ref, cwd=repo)
         except SetupError:
             continue
-        if has_commit(repo, commit):
+        if has_commit(repo, want):
             return
     raise SetupError(f"commit {commit[:10]} of pull request {number} is not in this clone "
                      "and could not be fetched from origin")

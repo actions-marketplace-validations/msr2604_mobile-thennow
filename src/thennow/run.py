@@ -20,7 +20,7 @@ from journey_core.errors import DeviceError
 from journey_core.llm import LLM, ClaudeCodeLLM
 from mobile_screen_graph import SetupError
 
-from thennow import __version__, finder, media
+from thennow import __version__, finder, media, regions
 from thennow.build import flutter, gradle, rn, xcode
 from thennow.device.android import Emulator, sdk_root
 from thennow.device.ios import Simulator
@@ -38,9 +38,14 @@ MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
           "safety": "behind a step a test never takes"}
 
+Shots = list[tuple[bytes, bool]]   # a recording's screenshots, and whether each settled
+
 # journey statuses
 CHANGED, SAME, NOT_COMPARED = "changed", "no visible change", "not compared"
 NEEDS_SIGN_IN, NOT_REACHED, NEW = "needs sign-in", "could not reach", "new on head"
+UNEXPECTED = "unexpected change"          # a control screen changed
+CONTROL = "control"                       # a journey's kind: a screen the PR should not touch
+CONTROLS = 2                              # control screens per run, by default
 
 
 @dataclass(slots=True)
@@ -57,6 +62,9 @@ class Journey:
     shots: int = 0                        # screenshot pairs compared
     differ: list[int] = field(default_factory=list)   # steps whose screenshots differ
     moving: list[int] = field(default_factory=list)   # steps whose screen never settled
+    noisy: list[int] = field(default_factory=list)    # steps that change by themselves
+    boxes: dict[str, list[list[int]]] = field(default_factory=dict)   # step: x0 y0 x1 y1
+    masked: dict[str, float] = field(default_factory=dict)   # step: share left out as noise
     files: dict[str, str] = field(default_factory=dict)
 
 
@@ -91,16 +99,23 @@ def run_id(head: str) -> str:
 class Recorder:
     """Runs the pipeline for one diff, on an Android emulator or an iOS simulator. `llm`
     is made only when a path is missing, so a run with saved paths uses no model at all.
-    `setup`: the project's own command that prepares a fresh copy for building."""
+    `setup`: the project's own command that prepares a fresh copy for building.
+    `noise`: record the base build a second time; what differs between the two base
+    recordings (a clock, a live feed) is left out of the comparison. `controls`: how many
+    screens the finder says the PR does not touch are replayed too, as an alarm for
+    changes the finder did not expect (only screens with a saved path, so no model calls)."""
 
     def __init__(self, home: Path, repo: Path, log: Callable[[str], None] = print,
-                 llm: LLM | None = None, avd: str = "", setup: str = "") -> None:
+                 llm: LLM | None = None, avd: str = "", setup: str = "",
+                 noise: bool = True, controls: int = CONTROLS) -> None:
         self.home = home
         self.ws = Workspace(home, repo)
         self.log = log
         self._llm = llm
         self.avd = avd
         self.setup = setup
+        self.noise = noise                    # record base twice to find what moves alone
+        self.controls = controls              # screens the PR should not touch, to replay
         self.budget = [20]                    # model calls left; see reach.MAX_CALLS
         self.code = self.ws.src               # the app's folder in the copy (subdir)
 
@@ -135,6 +150,7 @@ class Recorder:
                 raise SetupError("the Android SDK was not found: set ANDROID_HOME")
             base_apk, head_apk = self._build(run, report, subdir, sdk, folder)
             device = Emulator(self.avd)
+        run.journeys += self._controls(report, run)
         try:
             t = time.monotonic()
             device.start()
@@ -172,6 +188,21 @@ class Recorder:
             journeys.append(Journey("App start", "screen", why, how="launch"))
         run.notes += report.hints + report.notes
         return journeys
+
+    def _controls(self, report: Report, run: Run) -> list[Journey]:
+        """Screens to replay that the PR should not change: saved paths of screens the
+        finder did not name, shortest first. None when the change is in the shell or a
+        dependency, where every screen may change."""
+        if self.controls <= 0 or report.pr_class in (PrClass.SHELL, PrClass.NO_SOURCE):
+            return []
+        named = {p.name for p in report.picks + report.others} | {j.name for j in run.journeys}
+        saved = self.ws.saved_paths().get(run.app, {})
+        free = sorted((len(steps), name) for name, steps in saved.items() if name not in named)
+        why = "the finder says this change does not reach it"
+        chosen = [Journey(name, CONTROL, why, how="saved") for _, name in free[:self.controls]]
+        if chosen:
+            self.log(f"controls: {', '.join(j.name for j in chosen)}")
+        return chosen
 
     # ---- builds ------------------------------------------------------------------------
     def _build(self, run: Run, report: Report, subdir: str, sdk: Path,
@@ -268,6 +299,7 @@ class Recorder:
         boot = FLUTTER_BOOT if run.platform == "ios" and run.framework == FLUTTER else 0.0
         strings = string_table(self.code)
         shots: dict[str, list[tuple[bytes, bool]]] = {}
+        after: dict[str, list[tuple[bytes, bool]]] = {}
         device.uninstall(run.app)
         device.install(base_apk)
         runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
@@ -289,7 +321,8 @@ class Recorder:
         device.uninstall(run.app)
         device.install(head_apk)
         for journey in todo:
-            if journey.status == NOT_REACHED and journey.detail.startswith("on base:"):
+            if (journey.status == NOT_REACHED and journey.detail.startswith("on base:")
+                    and journey.kind != CONTROL):
                 found = self._path(run, journey, device, runner, strings)
                 if found.steps is None:
                     continue
@@ -303,14 +336,74 @@ class Recorder:
                                               folder / _slug(journey.name) / "after-raw.mp4",
                                               boot)
             journey.files["after_raw"] = str(video)
-            before = shots.get(journey.name, [])
             if journey.status == NEW:
                 continue
             if failed:
-                journey.status = CHANGED
+                journey.status = UNEXPECTED if journey.kind == CONTROL else CHANGED
                 journey.detail = f"a step that worked on base failed on head: {failed}"
                 continue
-            self._compare(journey, before, taken, STATUS_BAR.get(run.platform, 0.0))
+            after[journey.name] = taken
+        self._finish(run, device, runner, (base_apk, head_apk), folder, todo, boot, shots,
+                     after)
+
+    def _finish(self, run: Run, device: "Device", runner: Runner, apks: tuple[Path, Path],
+                folder: Path, todo: list[Journey], boot: float,
+                shots: dict[str, list[tuple[bytes, bool]]],
+                after: dict[str, list[tuple[bytes, bool]]]) -> None:
+        """Compare base and head. With the noise check, base is recorded once more, after
+        head: what changes by itself during the run (a live feed, a date that rolls over)
+        then differs between the two base recordings too, and is left out."""
+        noise: dict[str, Shots] = {}
+        if self.noise and after:
+            device.uninstall(run.app)
+            device.install(apks[0])
+            for journey in todo:
+                if journey.name in after:
+                    steps = [Step.from_dict(s) for s in journey.steps]
+                    _, again, _ = self._take(device, runner, run.app, steps,
+                                             folder / _slug(journey.name) / "base2-raw.mp4",
+                                             boot, record=False)
+                    noise[journey.name] = again
+        top = STATUS_BAR.get(run.platform, 0.0)
+        pairs: dict[str, list[tuple[Shots, Shots]]] = {
+            name: [(shots.get(name, []), again)] for name, again in noise.items()}
+        for journey in todo:
+            if journey.name in after:
+                self._compare(journey, shots.get(journey.name, []), after[journey.name], top,
+                              pairs.get(journey.name), folder / _slug(journey.name))
+        # a change must show again: base and head once more each, for the steps that differ;
+        # what differs between recordings of the same build (an engine's pick, an ad) is left out
+        suspects = [j for j in todo if j.name in after and j.differ]
+        if self.noise and suspects:
+            more = self._again(run, device, runner, folder, suspects, boot, apks[1])
+            for journey in suspects:
+                name = journey.name
+                base3, head2 = more[name]
+                pairs[name] = [*pairs.get(name, []), (shots[name], base3), (after[name], head2)]
+                _clear(journey)
+                self._compare(journey, shots[name], after[name], top, pairs[name],
+                              folder / _slug(name))
+        for journey in todo:
+            if journey.kind == CONTROL and journey.status == CHANGED:
+                journey.status = UNEXPECTED
+
+    def _again(self, run: Run, device: "Device", runner: Runner, folder: Path,
+               journeys: list[Journey], boot: float,
+               head_apk: Path) -> dict[str, tuple[Shots, Shots]]:
+        """Record each journey once more on base (still installed) and on head, without
+        video. A recording whose steps fail gives no pictures."""
+        got: dict[str, list[Shots]] = {j.name: [] for j in journeys}
+        for tag in ("base3", "head2"):
+            if tag == "head2":
+                device.uninstall(run.app)
+                device.install(head_apk)
+            for journey in journeys:
+                steps = [Step.from_dict(s) for s in journey.steps]
+                _, taken, failed = self._take(device, runner, run.app, steps,
+                                              folder / _slug(journey.name) / f"{tag}-raw.mp4",
+                                              boot, record=False)
+                got[journey.name].append([] if failed else taken)
+        return {name: (two[0], two[1]) for name, two in got.items()}
 
     def _path(self, run: Run, journey: Journey, device: "Device", runner: Runner,
               strings: dict[str, str]) -> Found:
@@ -351,12 +444,15 @@ class Recorder:
 
     @staticmethod
     def _take(device: "Device", runner: Runner, app: str, steps: list[Step],
-              dest: Path, boot: float = 0.0) -> tuple[Path, list[tuple[bytes, bool]], str]:
+              dest: Path, boot: float = 0.0, record: bool = True
+              ) -> tuple[Path | None, list[tuple[bytes, bool]], str]:
         """Record one journey: launch from fresh, every step, a screenshot after each, and
         whether the screen had stopped moving when it was taken. `boot`: seconds a slow
-        starting app may stay on its launch screen."""
+        starting app may stay on its launch screen. `record`: False takes the screenshots
+        only."""
         device.fresh(app)
-        device.start_recording()
+        if record:
+            device.start_recording()
         failed = ""
         shots: list[tuple[bytes, bool]] = []
         try:
@@ -373,16 +469,22 @@ class Recorder:
                     break
                 shots.append((runner.settle(), runner.settled))
         finally:
-            video = device.stop_recording(dest)
+            video = device.stop_recording(dest) if record else None
+        dest.parent.mkdir(parents=True, exist_ok=True)
         for n, (png, _) in enumerate(shots):
             dest.with_name(f"{dest.stem.split('-')[0]}-{n}.png").write_bytes(png)
         return video, shots, failed
 
     @staticmethod
     def _compare(journey: Journey, before: list[tuple[bytes, bool]],
-                 after: list[tuple[bytes, bool]], skip_top: float = 0.0) -> None:
-        """Compare the screenshots step by step. A step whose screen never stopped moving
-        on either build (an animation that loops) is left out: pixels cannot judge it."""
+                 after: list[tuple[bytes, bool]], skip_top: float = 0.0,
+                 noise: list[tuple[Shots, Shots]] | None = None,
+                 here: Path | None = None) -> None:
+        """Compare the screenshots step by step, as boxes around what differs. A step whose
+        screen never stopped moving on either build (an animation that loops) is left out:
+        pixels cannot judge it. `noise`: pairs of recordings of the same build; the blocks
+        that differ within any pair are left out, and a step where most of the screen
+        changes by itself is left out too. `here`: where to draw the boxes."""
         if not before or len(before) != len(after):
             journey.status = NOT_COMPARED
             journey.detail = "the two runs took different numbers of screenshots"
@@ -390,17 +492,41 @@ class Recorder:
         pairs = list(zip(before, after, strict=True))
         journey.moving = [n for n, ((_, sa), (_, sb)) in enumerate(pairs) if not (sa and sb)]
         try:
-            journey.differ = [n for n, ((a, _), (b, _)) in enumerate(pairs)
-                              if n not in journey.moving and not media.same(a, b, skip_top)]
+            for n, ((a, _), (b, _)) in enumerate(pairs):
+                if n in journey.moving or a == b:
+                    continue
+                g = regions.grid(a, b)
+                ignore: set[int] = set()
+                for one, two in noise or []:
+                    if n < min(len(one), len(two)) and one[n][0] != two[n][0]:
+                        ignore |= regions.mask(regions.grid(one[n][0], two[n][0]))
+                if ignore:
+                    journey.masked[str(n)] = round(regions.share(ignore, g), 3)
+                    if regions.share(ignore, g) > regions.NOISY:
+                        journey.noisy.append(n)
+                        continue
+                found = regions.boxes(g, skip_top, ignore)
+                if found:
+                    journey.differ.append(n)
+                    journey.boxes[str(n)] = [list(box) for box in found]
+                    if here is not None:
+                        here.mkdir(parents=True, exist_ok=True)
+                        drawn = regions.draw(b, found, here / f"changes-{n}.png")
+                        journey.files["changes"] = str(drawn)
         except (ValueError, SetupError) as err:
             journey.status, journey.detail = NOT_COMPARED, str(err)
             return
         journey.shots = len(pairs)
+        last = len(pairs) - 1
         if journey.differ:
             journey.status = CHANGED
-        elif len(pairs) - 1 in journey.moving:
+        elif last in journey.moving:
             journey.status = NOT_COMPARED
             journey.detail = "the screen kept moving, so its pictures cannot be compared"
+        elif last in journey.noisy:
+            journey.status = NOT_COMPARED
+            journey.detail = ("most of the screen changes by itself between two recordings "
+                              "of the same build, so its pictures cannot be compared")
         else:
             journey.status = SAME
 
@@ -429,6 +555,13 @@ class Recorder:
 
 
 Device = Emulator | Simulator
+
+
+def _clear(journey: Journey) -> None:
+    """Forget a comparison, to make it again."""
+    journey.differ, journey.moving, journey.noisy = [], [], []
+    journey.boxes, journey.masked = {}, {}
+    journey.files.pop("changes", None)
 
 
 def _why(pick: Pick) -> str:
