@@ -67,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--setup", default="", metavar="COMMAND",
                      help="the project's own command that prepares a fresh copy for "
                           "building, run in thennow's copy (for example scripts/setup ci)")
+    run.add_argument("--no-noise-check", action="store_true",
+                     help="record the base build once, not twice (faster; a clock or a live "
+                          "feed then counts as a change)")
     run.add_argument("--no-post", action="store_true",
                      help="write a local page instead of posting")
     run.add_argument("--comment-on", metavar="OWNER/REPO#N",
@@ -141,7 +144,8 @@ def _run(args: argparse.Namespace) -> int:
     if target is None and not args.no_post:
         print("thennow: no pull request to post on: writing a local page "
               "(give --pr or --comment-on to post)")
-    recorder = Recorder(finder.HOME, repo, avd=args.avd, setup=args.setup)
+    recorder = Recorder(finder.HOME, repo, avd=args.avd, setup=args.setup,
+                        noise=not args.no_noise_check)
     run, folder = recorder.record(base, head, args.platform or "", args.framework or "",
                                   args.subdir, args.pr, title)
     data = run.to_dict()

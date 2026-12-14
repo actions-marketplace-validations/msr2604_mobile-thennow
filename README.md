@@ -14,6 +14,8 @@ is needed. Flutter apps are built with the Flutter version the project pins: pro
 Android, debug builds on the iOS simulator (the only kind it runs, so a small "DEBUG" banner
 shows in both videos).
 Taps on iOS wait for journey-walker's iOS driver. V1 records signed-out screens only.
+V2 has started: changed areas are boxed, and what moves by itself between two recordings
+of the base build (a clock, a live feed) is left out.
 
 ```bash
 make setup

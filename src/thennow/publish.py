@@ -18,7 +18,7 @@ from thennow import gitio
 
 MARKER = "<!-- thennow -->"
 BRANCH = "thennow-media"
-_MEDIA = ("gif", "side", "before", "after")
+_MEDIA = ("gif", "side", "before", "after", "changes")
 _ORDER = {"changed": 0, "new on head": 1, "not compared": 2, "could not reach": 3,
           "needs sign-in": 4, "no visible change": 5}
 
@@ -163,6 +163,9 @@ def _row(j: dict[str, Any], url: Any, places: dict[str, str]) -> str:
         media += f" [video]({url(side, False)})"
     elif after:
         media += f" [after]({url(after, False)})"
+    changes = places.get(f"{j['name']}/changes")
+    if changes:
+        media += f" [what changed]({url(changes, True)})"
     steps = " → ".join(_step_words(s) for s in j.get("steps", [])) or "app start"
     return (f"| **{_cell(title(j['name']))}**<br><sub>`{_cell(j['name'])}` · {_cell(steps)}"
             f"</sub> | {_cell(j['why'])} "
@@ -207,6 +210,9 @@ def page(run: dict[str, Any], folder: Path) -> Path:
             f'<figure><video src="{html.escape(_rel(j["files"][k], folder))}"'
             f' controls muted loop width="300"></video><figcaption>{k}</figcaption></figure>'
             for k in ("before", "after") if j["files"].get(k))
+        if j["files"].get("changes"):
+            vids += (f'<figure><img src="{html.escape(_rel(j["files"]["changes"], folder))}"'
+                     ' width="300"><figcaption>what changed</figcaption></figure>')
         steps = " → ".join(_step_words(s) for s in j.get("steps", [])) or "app start"
         rows.append(f"<section><h2>{html.escape(title(j['name']))}</h2><p>{html.escape(j['why'])}"
                     f" · <b>{html.escape(j['status'])}</b> {html.escape(j.get('detail', ''))}"

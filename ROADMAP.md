@@ -147,6 +147,18 @@ No AI is used. No verdict on intent.
 
 **Exit:** fewer than 1 false alarm in 20 PRs on the evaluation set.
 
+**Status (2026-12-13):** boxes and noise masking work. Screenshots are compared in 16 px
+blocks (one ffmpeg call, under 0.1 s a pair); changed blocks that touch join into a box,
+and boxes that overlap merge, so a layout shift shows as one region. The base build is
+recorded a second time without video, and blocks that differ between the two base
+recordings are left out; a step where more than half the screen changes by itself is "not
+compared". Each changed step gets a picture with red boxes, in the local page and linked
+from the comment. `--no-noise-check` records base once. Six runs from the V1 check
+(Ice Cubes with its live server list, Lichess iOS, Now in Android, BlueWallet Android) give
+the same answers as before, with boxes on the right places; the second base recording adds
+about 15 to 35 s per journey. Not done: the unexpected-change alarm, and the 20-PR exit
+evaluation.
+
 ## V3: Agents and habits
 
 - MCP server and a Claude Code skill, so an agent can run `thennow verify` and attach proof
