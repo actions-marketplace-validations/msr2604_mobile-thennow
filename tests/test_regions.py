@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from thennow import regions
+from thennow.reach import Found
 from thennow.run import CHANGED, NOT_COMPARED, SAME, Journey, Recorder
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
@@ -71,11 +72,12 @@ def test_compare_draws_boxes_and_uses_the_noise_recording(tmp_path: Path) -> Non
     feed_a, feed_b = (0, 400, W, 600, GREY), (0, 400, W, 600, BLUE)
     before, again = [(png(BUTTON, feed_a), True)], [(png(BUTTON, feed_b), True)]
     journey = Journey("Home")
-    Recorder._compare(journey, before, [(png(BUTTON, feed_b), True)], 0.0, again, tmp_path)
+    Recorder._compare(journey, before, [(png(BUTTON, feed_b), True)], 0.0, [(before, again)],
+                      tmp_path)
     assert journey.status == SAME
     journey = Journey("Home")
     after = [(png((40, 300, 200, 360, RED), feed_b), True)]
-    Recorder._compare(journey, before, after, 0.0, again, tmp_path)
+    Recorder._compare(journey, before, after, 0.0, [(before, again)], tmp_path)
     assert journey.status == CHANGED
     assert journey.boxes == {"0": [[32, 288, 208, 368]]}
     assert Path(journey.files["changes"]).exists()
@@ -85,6 +87,58 @@ def test_a_screen_that_changes_by_itself_is_not_compared(tmp_path: Path) -> None
     before = [(png((0, 0, W, H, GREY)), True)]
     again = [(png((0, 0, W, H, BLUE)), True)]
     journey = Journey("Feed")
-    Recorder._compare(journey, before, [(png((0, 0, W, H, RED)), True)], 0.0, again, tmp_path)
+    Recorder._compare(journey, before, [(png((0, 0, W, H, RED)), True)], 0.0,
+                      [(before, again)], tmp_path)
     assert journey.status == NOT_COMPARED
     assert journey.noisy == [0]
+
+
+def test_base_is_recorded_again_after_head(tmp_path: Path) -> None:
+    """A feed that changes during the run (here: from the head recording on) changes
+    between the two base recordings too, so it is not reported as a change."""
+    old, new = png((20, 100, 300, 500, BLUE)), png((20, 100, 300, 500, RED))
+    journey, order = _run_with(tmp_path, [old, new, new])
+    assert order == ["base.apk", "head.apk", "base.apk"]
+    assert journey.status != CHANGED
+
+
+def _run_with(tmp_path: Path, pictures: list[bytes]) -> tuple[Journey, list[str]]:
+    """Run _both on a fake device whose recordings show `pictures` in turn."""
+    order: list[str] = []
+
+    class Device:
+        installed, phone = "", None
+
+        def uninstall(self, _app: str) -> None: ...
+
+        def install(self, apk: Path) -> None:
+            self.installed = apk.name
+
+    device = Device()
+
+    def take(*_a: object, **_k: object) -> tuple[None, list[tuple[bytes, bool]], str]:
+        order.append(device.installed)
+        return None, [(pictures[len(order) - 1], True)], ""
+
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    rec._take = take                                              # type: ignore[method-assign]
+    rec._path = lambda *_a: Found([], "launch")                   # type: ignore[method-assign]
+    run = type("R", (), {"journeys": [Journey("Home", how="launch")], "platform": "android",
+                         "framework": "x", "app": "pkg"})()
+    rec._both(run, device, Path("base.apk"), Path("head.apk"), tmp_path)  # type: ignore[arg-type]
+    return run.journeys[0], order
+
+
+def test_a_change_that_does_not_show_again_is_left_out(tmp_path: Path) -> None:
+    left, right = png((60, 300, 100, 400, GREY)), png((200, 300, 240, 400, GREY))
+    # base, head, base again: the engine's arrow happened to agree on base; then base3, head2
+    journey, order = _run_with(tmp_path, [left, right, left, right, left])
+    assert order == ["base.apk", "head.apk", "base.apk", "base.apk", "head.apk"]
+    assert journey.status == SAME
+
+
+def test_a_change_that_shows_every_time_is_kept(tmp_path: Path) -> None:
+    blue, red = png(BUTTON), png((40, 300, 200, 360, RED))
+    journey, _ = _run_with(tmp_path, [blue, red, blue, blue, red])
+    assert journey.status == CHANGED
+    assert journey.boxes == {"0": [[32, 288, 208, 368]]}

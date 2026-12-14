@@ -18,7 +18,7 @@ from thennow.build import xcode
 from thennow.device import ios
 from thennow.reach import Explorer, Goal, Runner, Step, matching, texts
 from thennow.report import Pick, PrClass, Report
-from thennow.run import NEEDS_SIGN_IN, NOT_COMPARED, SAME, Journey, Recorder
+from thennow.run import CONTROL, NEEDS_SIGN_IN, NOT_COMPARED, SAME, Journey, Recorder
 from thennow.workspace import Workspace
 
 
@@ -346,3 +346,41 @@ def test_settle_still_settles_when_the_app_was_already_up() -> None:
     runner = Runner(FakePhone(), sleep=clock.sleep, clock=clock)
     assert runner.settle(b"home", 5.0) == b"home"
     assert runner.settled
+
+
+# ---- control screens ----------------------------------------------------------------------------
+def test_controls_are_saved_screens_the_change_does_not_reach(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    rec.ws.save_path("pkg", "Saved", [{"action": "tap", "label": "Saved"}])
+    rec.ws.save_path("pkg", "Topic", [{"action": "tap", "label": "A"},
+                                      {"action": "tap", "label": "B"}])
+    rec.ws.save_path("pkg", "Home", [])
+    rec.ws.save_path("pkg", "Search", [{"action": "tap", "label": "Search"}])
+    report = Report("a", "b", "android", "x", PrClass.DIRECT, picks=[
+        Pick("Saved", "screen", "direct", 0, "", "Saved.kt", 3, ["Saved"], ["Saved"])])
+    run = type("R", (), {"notes": [], "app": "pkg", "journeys": rec._plan(report, type(
+        "R", (), {"notes": []})())})()
+    chosen = rec._controls(report, run)
+    assert [(j.name, j.kind) for j in chosen] == [("Home", CONTROL), ("Search", CONTROL)]
+    shell = Report("a", "b", "android", "x", PrClass.SHELL)
+    assert rec._controls(shell, run) == []
+    rec.controls = 0
+    assert rec._controls(report, run) == []
+
+
+def test_an_unexpected_change_leads_the_comment() -> None:
+    run = {"id": "r1", "base": "a" * 40, "head": "b" * 40, "platform": "android",
+           "pr_class": "direct", "version": "0.1", "seconds": {},
+           "journeys": [
+               {"name": "Saved", "why": "its own code changed", "status": "changed",
+                "differ": [1], "detail": "", "steps": [], "files": {}},
+               {"name": "Home", "kind": "control", "why": "not reached", "steps": [],
+                "status": "unexpected change", "detail": "", "files": {}},
+               {"name": "Search", "kind": "control", "why": "not reached", "steps": [],
+                "status": "no visible change", "detail": "", "files": {}}]}
+    body = publish.render(run, lambda rel, raw: rel, {})
+    assert body.index("**Unexpected change:**") < body.index("**Home**") < body.index("**Saved**")
+    assert "expected unchanged: Search (no visible change)" in body
+    assert "<details>" not in body
