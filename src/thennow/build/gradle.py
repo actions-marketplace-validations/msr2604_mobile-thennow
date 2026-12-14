@@ -131,6 +131,11 @@ def build(root: Path, module: str, name: str, sdk: Path, log: Path) -> Apk:
 
 def _apk(root: Path, module: str, name: str, seconds: float) -> Apk:
     outputs = root.joinpath(*module.strip(":").split(":")) / "build" / "outputs" / "apk"
+    return apk_in(outputs, name, seconds)
+
+
+def apk_in(outputs: Path, name: str, seconds: float) -> Apk:
+    """The APK of variant `name` under a Gradle `outputs/apk` folder, by its metadata."""
     for meta in outputs.glob("**/output-metadata.json"):
         data = json.loads(meta.read_text(encoding="utf-8"))
         if data.get("variantName") != name:
