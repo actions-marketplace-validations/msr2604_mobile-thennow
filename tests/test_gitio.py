@@ -52,3 +52,16 @@ def test_parse_diff() -> None:
 
 def test_empty_diff() -> None:
     assert parse_diff("") == []
+
+
+def test_a_path_with_a_space_loses_the_tab_git_adds() -> None:
+    text = (
+        "diff --git a/App Onboarding/Step.swift b/App Onboarding/Step.swift\n"
+        "index 1..2 100644\n"
+        "--- a/App Onboarding/Step.swift\t\n"
+        "+++ b/App Onboarding/Step.swift\t\n"
+        "@@ -3 +3 @@\n"
+        "-old\n"
+        "+new\n"
+    )
+    assert [c.path for c in parse_diff(text)] == ["App Onboarding/Step.swift"]

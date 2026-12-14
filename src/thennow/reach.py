@@ -156,8 +156,9 @@ class Runner:
         """A screenshot once two looks in a row are the same and nothing on screen says it
         is loading, or the last one after SETTLE_SECONDS (a screen that keeps moving).
         With animations off a spinner stands still, so the pictures alone cannot tell.
-        With `past` (the launch screen), a screen like it does not count as settled for up
-        to `wait` seconds more: an app that starts slowly shows it for a while."""
+        `wait` adds seconds to the limit. With `past` (the launch screen), a screen like
+        it does not count as settled during them: an app that starts slowly shows it for
+        a while."""
         obs = self.phone.observe(screenshot=True)
         last, since = obs.png, self._clock()
         until = since + wait

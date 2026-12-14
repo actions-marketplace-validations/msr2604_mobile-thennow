@@ -32,6 +32,7 @@ SCHEMA = 1
 STATUS_BAR = {"android": 0.035, "ios": 0.065}   # its share of the screen's height
 REACT_NATIVE = "react-native"
 FLUTTER = "flutter"
+LAUNCH_EXTRA = 10.0       # more seconds the first screen may take to stop moving
 FLUTTER_BOOT = 20.0       # seconds a Flutter debug app may take to draw its first frame
 MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
@@ -362,7 +363,8 @@ class Recorder:
             device.launch(app)
             # the first screen that holds still is the launch screen of a slow app
             first = runner.settle() if boot else b""
-            shots.append((runner.settle(first, boot), runner.settled))
+            # the first screen often loads its data over the network: give it longer
+            shots.append((runner.settle(first, boot or LAUNCH_EXTRA), runner.settled))
             for n, step in enumerate(steps, 1):
                 try:
                     runner.run(step)
