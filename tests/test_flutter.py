@@ -168,3 +168,17 @@ def test_a_widget_that_builds_its_own_route_is_a_screen(tmp_path: Path) -> None:
     graph = _graph(tmp_path)
     screens = {d.name for d in surfaces._routed(graph, tmp_path, set())}
     assert screens == {"SettingsScreen"}
+
+
+def test_ios_flavor_needs_a_scheme_of_that_name(tmp_path: Path) -> None:
+    schemes = "ios/Runner.xcodeproj/xcshareddata/xcschemes"
+    _write(tmp_path, {
+        "android/app/build.gradle": "android {\n  productFlavors {\n    dev {\n"
+                                    "      isDefault = true\n    }\n  }\n}\n",
+        f"{schemes}/Runner.xcscheme": ""})
+    assert flutter.ios_flavor(tmp_path) == ""
+    _write(tmp_path, {f"{schemes}/dev.xcscheme": ""})
+    assert flutter.ios_flavor(tmp_path) == "dev"
+    cmd = flutter.ios_command(tmp_path, "flutter", "dev")
+    assert cmd[2:5] == ["ios", "--simulator", "--debug"]
+    assert cmd[cmd.index("--flavor") + 1] == "dev"

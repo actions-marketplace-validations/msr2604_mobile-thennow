@@ -152,17 +152,21 @@ class Runner:
                     return
             self._sleep(0.3)
 
-    def settle(self) -> bytes:
+    def settle(self, past: bytes = b"", wait: float = 0.0) -> bytes:
         """A screenshot once two looks in a row are the same and nothing on screen says it
         is loading, or the last one after SETTLE_SECONDS (a screen that keeps moving).
-        With animations off a spinner stands still, so the pictures alone cannot tell."""
+        With animations off a spinner stands still, so the pictures alone cannot tell.
+        With `past` (the launch screen), a screen like it does not count as settled for up
+        to `wait` seconds more: an app that starts slowly shows it for a while."""
         obs = self.phone.observe(screenshot=True)
         last, since = obs.png, self._clock()
-        deadline = since + SETTLE_SECONDS
+        until = since + wait
+        deadline = until + SETTLE_SECONDS
         while self._clock() < deadline:
             self._sleep(0.3)
             obs = self.phone.observe(screenshot=True)
-            if not still(last, obs.png) or loading(obs):
+            early = past and self._clock() < until and still(past, obs.png)
+            if not still(last, obs.png) or loading(obs) or early:
                 last, since = obs.png, self._clock()
             elif self._clock() - since >= STILL_SECONDS:
                 self.settled = True
