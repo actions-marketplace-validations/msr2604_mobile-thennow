@@ -1,0 +1,153 @@
+"""Everything thennow asks of git and GitHub: what a diff changed, the files of one
+commit, and the two commits of a pull request. Nothing here changes the user's checkout:
+a commit's files are written to a folder of thennow's own."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from mobile_screen_graph import SetupError
+
+_SECONDS = 300
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_GIT_LINE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
+
+
+@dataclass(slots=True)
+class FileChange:
+    """One file of a diff. `lines`: the lines of the new version that changed; where lines
+    were only removed, the line they were removed after."""
+
+    path: str                       # in the new version; a removed file's old path
+    status: str = "M"               # A added, M changed, D removed, R renamed
+    lines: list[int] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
+
+
+def run(tool: str, *args: str, cwd: Path) -> str:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+    try:
+        done = subprocess.run([tool, *args], cwd=cwd, capture_output=True, text=True,
+                              check=False, env=env, timeout=_SECONDS, errors="replace")
+    except subprocess.TimeoutExpired as err:
+        raise SetupError(f"{tool} {args[0]}: no answer after {_SECONDS} s") from err
+    except OSError as err:
+        raise SetupError(f"{tool} could not be run ({err.strerror or err})") from err
+    if done.returncode:
+        raise SetupError(f"{tool} {' '.join(args[:3])}: {done.stderr.strip()[:300]}")
+    return done.stdout
+
+
+def diff(repo: Path, base: str, head: str) -> list[FileChange]:
+    """What changed from commit `base` to commit `head`, file by file."""
+    text = run("git", "-c", "core.quotePath=false", "diff", "-U0", "--no-color",
+               "--no-ext-diff", "-M", base, head, cwd=repo)
+    return parse_diff(text)
+
+
+def parse_diff(text: str) -> list[FileChange]:
+    """Read `git diff -U0` output."""
+    found: list[FileChange] = []
+    current: FileChange | None = None
+    in_hunk = False
+    for line in text.split("\n"):
+        if (m := _GIT_LINE.match(line)) is not None:
+            current = FileChange(m.group(2))
+            found.append(current)
+            in_hunk = False
+        elif current is None:
+            continue
+        elif in_hunk and line.startswith("+"):
+            current.added.append(line[1:])
+        elif in_hunk and line.startswith("-"):
+            current.removed.append(line[1:])
+        elif (m := _HUNK.match(line)) is not None:
+            in_hunk = True
+            first, count = int(m.group(1)), int(m.group(2) or "1")
+            current.lines += range(first, first + count) if count else [max(first, 1)]
+        elif in_hunk:
+            continue                                  # "\ No newline at end of file"
+        elif line.startswith("new file"):
+            current.status = "A"
+        elif line.startswith("deleted file"):
+            current.status = "D"
+        elif line.startswith("rename to "):
+            current.status, current.path = "R", line[len("rename to "):]
+        elif line.startswith("+++ b/"):
+            current.path = line[len("+++ b/"):]
+        elif line.startswith("--- a/") and current.status == "D":
+            current.path = line[len("--- a/"):]
+    return found
+
+
+def write_commit(repo: Path, commit: str, dest: Path) -> None:
+    """Write the files of `commit` into the empty folder `dest`."""
+    try:
+        with subprocess.Popen(["git", "archive", "--format=tar", commit], cwd=repo,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as archive:
+            if archive.stdout is None or archive.stderr is None:
+                raise SetupError("git archive gave no output")
+            with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+                tar.extractall(dest, filter="data")
+            problem = archive.stderr.read().decode(errors="replace").strip()
+        if archive.returncode:
+            raise SetupError(f"git archive {commit}: {problem[:300]}")
+    except (OSError, tarfile.TarError) as err:
+        raise SetupError(f"could not read the files of {commit}: {err}") from err
+
+
+def resolve(repo: Path, name: str) -> str:
+    """The full id of commit `name`."""
+    return run("git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}", cwd=repo).strip()
+
+
+def has_commit(repo: Path, name: str) -> bool:
+    try:
+        resolve(repo, name)
+    except SetupError:
+        return False
+    return True
+
+
+def pull_request(repo: Path, number: int) -> tuple[str, str, str]:
+    """(base, head, title) of pull request `number` of the repository in `repo`, asked of
+    GitHub through `gh`. For a merged one: the merge commit and the commit before it. For
+    an open one: its head and where it left the base branch. A commit the clone does not
+    have is fetched; nothing is checked out."""
+    gh = shutil.which("gh") or str(Path.home() / ".local/bin/gh")
+    raw = run(gh, "pr", "view", str(number), "--json",
+              "baseRefOid,headRefOid,mergeCommit,title", cwd=repo)
+    data = json.loads(raw)
+    title = str(data.get("title") or "")
+    merged = (data.get("mergeCommit") or {}).get("oid")
+    if merged:
+        _need(repo, merged, number)
+        return resolve(repo, f"{merged}^1"), merged, title
+    head, base = str(data["headRefOid"]), str(data["baseRefOid"])
+    _need(repo, head, number)
+    _need(repo, base, number)
+    fork = run("git", "merge-base", base, head, cwd=repo).strip()
+    return fork, head, title
+
+
+def _need(repo: Path, commit: str, number: int) -> None:
+    if has_commit(repo, commit):
+        return
+    # a clone that is already shallow stays shallow; a full one is never cut short
+    shallow = run("git", "rev-parse", "--is-shallow-repository", cwd=repo).strip() == "true"
+    depth = ["--depth=2"] if shallow else []
+    for ref in (commit, f"pull/{number}/head"):
+        try:
+            run("git", "fetch", "--quiet", "--no-tags", *depth, "origin", ref, cwd=repo)
+        except SetupError:
+            continue
+        if has_commit(repo, commit):
+            return
+    raise SetupError(f"commit {commit[:10]} of pull request {number} is not in this clone "
+                     "and could not be fetched from origin")

@@ -1,0 +1,273 @@
+{
+ "about": "Merged pull requests with the screens a person judged to change, from the feasibility test of 2026-12-10 (docs/feasibility/raw). `truth` lists finder screen names; any one of them among the picks counts as found, and recall is the share of them picked. `shell` means the app shell is enough. `no_source` means flagging the PR as a change with no source to walk (a library bump, a translation) is an honest answer. Truth came from reading each PR and its diff, not from running the app. Where a change shows on many screens (a status row, a feed skeleton) truth lists the main ones, not all.",
+ "apps": {
+  "nowinandroid": {
+   "repo": "android/nowinandroid",
+   "platform": "android",
+   "framework": "native-compose",
+   "cases": [
+    {
+     "pr": 2142,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "ForYouNavKey"
+     ]
+    },
+    {
+     "pr": 2089,
+     "kind": "screen",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 1886,
+     "kind": "shell",
+     "visible": true,
+     "truth": [
+      "shell"
+     ]
+    },
+    {
+     "pr": 1957,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "shell"
+     ]
+    },
+    {
+     "pr": 1855,
+     "kind": "shared",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 1673,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "InterestsRoute",
+      "TopicRoute",
+      "SEARCH_ROUTE"
+     ]
+    },
+    {
+     "pr": 2014,
+     "kind": "logic",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 1894,
+     "kind": "logic",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 2083,
+     "kind": "none",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 1970,
+     "kind": "none",
+     "visible": false,
+     "truth": []
+    }
+   ]
+  },
+  "icecubes": {
+   "repo": "Dimillian/IceCubesApp",
+   "platform": "ios",
+   "framework": "swiftui",
+   "cases": [
+    {
+     "pr": 2411,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "SettingsTabs"
+     ]
+    },
+    {
+     "pr": 2393,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "ListAddAccountView"
+     ]
+    },
+    {
+     "pr": 2412,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "NotificationsPolicyView"
+     ]
+    },
+    {
+     "pr": 2434,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "TimelineView",
+      "StatusDetailView",
+      "AccountDetailView",
+      "NotificationsListView",
+      "ExploreView"
+     ]
+    },
+    {
+     "pr": 2467,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "TimelineView",
+      "StatusDetailView",
+      "AccountDetailView",
+      "NotificationsListView",
+      "ExploreView",
+      "ConversationDetailView"
+     ]
+    },
+    {
+     "pr": 2477,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "ThemePreviewView"
+     ]
+    },
+    {
+     "pr": 2510,
+     "kind": "logic",
+     "visible": true,
+     "truth": [
+      "AddAccountView",
+      "AddRemoteTimelineView"
+     ]
+    },
+    {
+     "pr": 2391,
+     "kind": "logic",
+     "visible": true,
+     "truth": [
+      "TimelineView",
+      "StatusDetailView",
+      "AccountDetailView",
+      "NotificationsListView",
+      "ExploreView",
+      "ConversationDetailView"
+     ]
+    },
+    {
+     "pr": 2501,
+     "kind": "none",
+     "visible": true,
+     "truth": [
+      "WishlistView",
+      "no_source"
+     ]
+    },
+    {
+     "pr": 2503,
+     "kind": "none",
+     "visible": true,
+     "truth": [
+      "EditTagGroupView",
+      "AddAccountView",
+      "AddRemoteTimelineView",
+      "no_source"
+     ]
+    }
+   ]
+  },
+  "social-app": {
+   "repo": "bluesky-social/social-app",
+   "platform": "ios",
+   "framework": "react-native",
+   "cases": [
+    {
+     "pr": 12530,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "SavedFeeds"
+     ]
+    },
+    {
+     "pr": 12453,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "Notifications"
+     ]
+    },
+    {
+     "pr": 11107,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "Messages"
+     ]
+    },
+    {
+     "pr": 12490,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "Profile",
+      "Home",
+      "CustomFeed",
+      "ProfileList",
+      "Bookmarks",
+      "StarterPack",
+      "NotificationsActivityList"
+     ]
+    },
+    {
+     "pr": 12522,
+     "kind": "shared",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 11140,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "Profile"
+     ]
+    },
+    {
+     "pr": 12445,
+     "kind": "logic",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 11071,
+     "kind": "logic",
+     "visible": true,
+     "truth": [
+      "Profile"
+     ]
+    },
+    {
+     "pr": 12623,
+     "kind": "none",
+     "visible": false,
+     "truth": []
+    },
+    {
+     "pr": 12584,
+     "kind": "none",
+     "visible": false,
+     "truth": []
+    }
+   ]
+  }
+ }
+}

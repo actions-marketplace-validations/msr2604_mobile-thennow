@@ -1,0 +1,246 @@
+"""The Phase 1 pieces that need no device: steps, the explorer, screenshot compare, the
+comment, saved paths and the run's plan."""
+
+import shutil
+import struct
+import zlib
+from pathlib import Path
+
+import pytest
+from journey_core.errors import ConfigError, DeviceError
+from journey_core.screen import Element, Observation
+from journey_core.testing import FakeLLM
+
+from thennow import media, publish
+from thennow.reach import Explorer, Goal, Runner, Step, matching, texts
+from thennow.report import Pick, PrClass, Report
+from thennow.run import NEEDS_SIGN_IN, NOT_COMPARED, SAME, Journey, Recorder
+from thennow.workspace import Workspace
+
+
+class FakePhone:
+    """A two-screen app: Home with a "Saved" tab; tapping it shows Saved."""
+
+    def __init__(self) -> None:
+        self.screen = "home"
+        self.taps: list[tuple[int, int]] = []
+
+    def elements(self) -> tuple[Element, ...]:
+        if self.screen == "home":
+            return (Element(0, "android.widget.FrameLayout", bounds=(0, 0, 1080, 2400)),
+                    Element(1, "android.view.View", text="For you", clickable=True,
+                            bounds=(0, 2200, 540, 2400)),
+                    Element(2, "android.view.View", desc="Saved", clickable=True,
+                            bounds=(540, 2200, 1080, 2400)))
+        return (Element(0, "android.widget.TextView", text="No saved updates",
+                        bounds=(0, 1000, 1080, 1100)),)
+
+    def observe(self, screenshot: bool = True) -> Observation:
+        return Observation(self.screen.encode() if screenshot else b"", self.elements(),
+                           "app", (1080, 2400))
+
+    def tap(self, x: int, y: int) -> None:
+        self.taps.append((x, y))
+        if self.screen == "home" and x > 540 and y > 2200:
+            self.screen = "saved"
+
+    def press_back(self) -> None:
+        self.screen = "home"
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, ms: int = 400) -> None:
+        pass
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def runner(phone: FakePhone) -> Runner:
+    clock = Clock()
+    return Runner(phone, sleep=clock.sleep, clock=clock)
+
+
+# ---- steps -------------------------------------------------------------------------------
+def test_a_step_finds_its_element_by_label_and_taps_its_center() -> None:
+    phone = FakePhone()
+    runner(phone).run(Step("tap", "Saved"))
+    assert phone.taps == [(810, 2300)]
+    assert phone.screen == "saved"
+
+
+def test_a_missing_element_fails_after_the_wait() -> None:
+    with pytest.raises(DeviceError, match="not on screen"):
+        runner(FakePhone()).run(Step("tap", "Settings"))
+
+
+def test_labels_match_without_case_and_a_renamed_id_falls_back_to_the_label() -> None:
+    els = (Element(0, "V", text="Saved", resource_id="app:id/tab", bounds=(0, 0, 10, 10)),)
+    assert matching(els, Step("tap", "saved")) is els[0]
+    assert matching(els, Step("tap", "Saved", "other")) is els[0]
+    assert matching(els, Step("tap", "Bookmarks", "tab")) is None
+
+
+def test_settle_waits_out_a_frozen_spinner() -> None:
+    phone = FakePhone()
+    looks = iter([True, True, True, False])
+    real = phone.elements
+
+    def elements() -> tuple[Element, ...]:
+        spin = (Element(9, "android.widget.ProgressBar", bounds=(0, 0, 50, 50)),)
+        return real() + (spin if next(looks, False) else ())
+
+    phone.elements = elements  # type: ignore[method-assign]
+    clock = Clock()
+    Runner(phone, sleep=clock.sleep, clock=clock).settle()
+    assert clock.now == pytest.approx(0.9)
+
+
+def test_steps_survive_a_round_trip() -> None:
+    step = Step("tap", point=(0.5, 0.25))
+    assert Step.from_dict(step.to_dict()) == step
+
+
+# ---- the explorer ---------------------------------------------------------------------------
+def test_the_explorer_taps_what_the_model_picks_and_stops_when_done() -> None:
+    phone = FakePhone()
+    answers = iter([{"move": "tap", "element": 2, "needs_sign_in": False, "reason": "tab"},
+                    {"move": "done", "element": -1, "needs_sign_in": False, "reason": "here"}])
+    llm = FakeLLM(lambda _r: next(answers))
+    budget = [10]
+    found = Explorer(llm, runner(phone), budget).find(Goal("BookmarksNavKey"), lambda: None)
+    assert found.steps == [Step("tap", "Saved")]
+    assert budget == [8]
+    assert found.calls == 2
+    assert "Saved" in llm.requests[0].prompt
+    assert "BookmarksNavKey" in llm.requests[0].prefix
+
+
+def test_a_screen_behind_sign_in_is_reported_as_such() -> None:
+    llm = FakeLLM(lambda _r: {"move": "give_up", "element": -1, "needs_sign_in": True,
+                              "reason": "account page"})
+    found = Explorer(llm, runner(FakePhone()), [5]).find(Goal("Profile"), lambda: None)
+    assert found.steps is None
+    assert found.needs_sign_in
+
+
+def test_no_model_login_stops_all_asking() -> None:
+    llm = FakeLLM(lambda _r: ConfigError("Claude Code is not signed in"))
+    budget = [5]
+    found = Explorer(llm, runner(FakePhone()), budget).find(Goal("X"), lambda: None)
+    assert found.steps is None
+    assert "signed in" in found.why
+    assert budget == [0]
+
+
+def test_an_empty_budget_asks_nothing() -> None:
+    llm = FakeLLM(lambda _r: {})
+    found = Explorer(llm, runner(FakePhone()), [0]).find(Goal("X"), lambda: None)
+    assert found.steps is None
+    assert not llm.requests
+
+
+def test_texts_reads_literals_and_string_resources(tmp_path: Path) -> None:
+    res = tmp_path / "app/src/main/res/values"
+    res.mkdir(parents=True)
+    (res / "strings.xml").write_text('<resources><string name="empty">No saved updates'
+                                     "</string></resources>")
+    (tmp_path / "Screen.kt").write_text('Text(stringResource(R.string.empty))\n'
+                                        'Text("Browse topics")\nval key = "screen_key"\n')
+    assert texts(tmp_path, ["Screen.kt"]) == ["No saved updates", "Browse topics"]
+
+
+# ---- screenshots ------------------------------------------------------------------------------
+def png(width: int, height: int, pixel: bytes, changed: int = 0) -> bytes:
+    rows = b""
+    for y in range(height):
+        row = bytearray(pixel * width)
+        if y < changed:
+            row[0:3] = b"\xff\x00\x00"
+        rows += b"\x00" + bytes(row)
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return (struct.pack(">I", len(body)) + kind + body
+                + struct.pack(">I", zlib.crc32(kind + body)))
+
+    head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b""))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_screenshots_match_unless_enough_pixels_differ() -> None:
+    a = png(100, 100, b"\x10\x20\x30")
+    assert media.same(a, png(100, 100, b"\x10\x20\x30"))
+    assert media.same(a, png(100, 100, b"\x10\x20\x30", changed=5))     # 5 px: noise
+    assert not media.same(a, png(100, 100, b"\x10\x20\x30", changed=60))
+    assert not media.same(a, png(100, 50, b"\x10\x20\x30"))
+
+
+# ---- the comment ------------------------------------------------------------------------------
+def test_the_comment_leads_with_changes_and_folds_the_rest() -> None:
+    run = {"id": "r1", "base": "a" * 40, "head": "b" * 40, "platform": "android",
+           "variant": "demoDebug", "pr_class": "direct", "version": "0.1", "seconds": {},
+           "journeys": [
+               {"name": "Home", "why": "uses X", "status": "no visible change", "steps": [],
+                "detail": "", "files": {}},
+               {"name": "Saved", "why": "its own code changed", "status": "changed",
+                "differ": [1], "shots": 2, "detail": "",
+                "steps": [{"action": "tap", "label": "Saved"}], "files": {}}]}
+    body = publish.render(run, lambda rel, raw: f"U/{rel}{'?raw' if raw else ''}",
+                          {"Saved/gif": "diff/r1/saved/side-by-side.gif"})
+    assert body.startswith(publish.MARKER)
+    assert body.index("**Saved**") < body.index("<details>") < body.index("**Home**")
+    assert publish.title("BookmarksNavKey") == "Bookmarks"
+    assert publish.title("TopicDetailRoute") == "Topic detail"
+    assert "changed (after step 1)" in body
+    assert 'src="U/diff/r1/saved/side-by-side.gif?raw"' in body
+    assert "tap “Saved”" in body
+
+
+# ---- saved paths and the plan ------------------------------------------------------------------
+def test_paths_are_saved_per_app_and_screen(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    ws = Workspace(tmp_path / "home", repo)
+    ws.save_path("pkg", "Saved", [{"action": "tap", "label": "Saved"}])
+    ws.save_path("pkg", "Topic", [{"action": "back"}])
+    assert ws.saved_paths()["pkg"]["Saved"] == [{"action": "tap", "label": "Saved"}]
+    assert set(ws.saved_paths()["pkg"]) == {"Saved", "Topic"}
+
+
+def test_the_plan_lists_sign_in_screens_without_recording_them(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    report = Report("a", "b", "android", "native-compose", PrClass.DIRECT, picks=[
+        Pick("Saved", "screen", "direct", 1, "", "Saved.kt", 3, ["Saved"], ["Saved"]),
+        Pick("Account", "screen", "shared", 2, "sign_in", "Acc.kt", 1, ["X", "Account"], ["X"])])
+    run = type("R", (), {"notes": []})()
+    plan = rec._plan(report, run)
+    assert [(j.name, j.status) for j in plan] == [("Saved", NOT_COMPARED),
+                                                  ("Account", NEEDS_SIGN_IN)]
+    assert plan[0].file == "Saved.kt"
+
+
+def test_a_shell_change_records_app_start(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    run = type("R", (), {"notes": []})()
+    plan = rec._plan(Report("a", "b", "android", "x", PrClass.SHELL), run)
+    assert [(j.name, j.how) for j in plan] == [("App start", "launch")]
+
+
+def test_matching_screenshots_mean_no_visible_change() -> None:
+    journey = Journey("Saved")
+    Recorder._compare(journey, [b"x", b"y"], [b"x", b"y"])
+    assert journey.status == SAME
+    assert journey.shots == 2
+    assert journey.differ == []

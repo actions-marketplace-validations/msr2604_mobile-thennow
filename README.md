@@ -6,7 +6,25 @@ thennow reads a PR's diff, finds the screens it touches, records the same journe
 base build and the PR build, and posts both side by side on the PR. It runs on your own
 machine with a headless emulator or simulator.
 
-**Status:** planning. No code yet. V1 records signed-out screens only.
+**Status:** Phase 1, Android. The screen finder (Phase 0) works without a device; the
+recorder builds both versions with Gradle and records on a headless emulator. iOS, React
+Native and Flutter come next. V1 records signed-out screens only.
+
+```bash
+make setup
+.venv/bin/thennow doctor                    # what the machine still needs
+.venv/bin/thennow screens --pr 123          # name the screens; or --diff BASE..HEAD
+.venv/bin/thennow run --pr 123              # record them and post one PR comment
+.venv/bin/thennow run --diff main..my-branch --no-post   # local page instead
+.venv/bin/thennow clean                     # drop old runs from ~/.thennow
+```
+
+A run needs git, the GitHub CLI (signed in), ffmpeg, the Android SDK with one emulator
+image, and Java 17. To reach a screen no earlier run saved a path for, it asks Claude
+through the Claude Code CLI, which must be signed in (`claude auth login`); no API key is
+used. Paths that work are saved, so later runs replay them without the model.
+
+Results on 30 real pull requests: [docs/eval/phase-0.md](docs/eval/phase-0.md).
 
 - [REQUIREMENTS.md](REQUIREMENTS.md): what it must do
 - [ROADMAP.md](ROADMAP.md): versions and build order
