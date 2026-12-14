@@ -321,3 +321,28 @@ def test_ios_builds_find_the_app_scheme_and_bundle(tmp_path: Path) -> None:
     built = xcode._app(tmp_path, "Wiki", 1.0)
     assert (built.bundle_id, built.path.name) == ("org.Wiki", "Wiki.app")
     assert xcode.url_schemes(built.path) == ["wiki"]
+
+
+def test_settle_waits_past_the_launch_screen_of_a_slow_app() -> None:
+    phone = FakePhone()
+    clock = Clock()
+    phone.screen = "splash"
+    real = phone.observe
+
+    def observe(screenshot: bool = True) -> Observation:
+        if clock.now >= 4.0:
+            phone.screen = "home"
+        return real(screenshot)
+
+    phone.observe = observe  # type: ignore[method-assign]
+    runner = Runner(phone, sleep=clock.sleep, clock=clock)
+    assert runner.settle(b"splash", 30.0) == b"home"
+    assert runner.settled
+    assert clock.now == pytest.approx(5.4)        # home at 4.2, then 1 s still
+
+
+def test_settle_still_settles_when_the_app_was_already_up() -> None:
+    clock = Clock()
+    runner = Runner(FakePhone(), sleep=clock.sleep, clock=clock)
+    assert runner.settle(b"home", 5.0) == b"home"
+    assert runner.settled

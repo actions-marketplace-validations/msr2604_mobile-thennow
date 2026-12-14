@@ -32,6 +32,7 @@ SCHEMA = 1
 STATUS_BAR = {"android": 0.035, "ios": 0.065}   # its share of the screen's height
 REACT_NATIVE = "react-native"
 FLUTTER = "flutter"
+FLUTTER_BOOT = 20.0       # seconds a Flutter debug app may take to draw its first frame
 MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
           "safety": "behind a step a test never takes"}
@@ -124,9 +125,6 @@ class Recorder:
             self._save(run, folder)
             return run, folder
         device: Device
-        if report.platform == "ios" and report.framework == FLUTTER:
-            raise SetupError("Flutter apps are recorded on Android only for now: pass "
-                             "--platform android")
         if report.platform == "ios":
             base_apk, head_apk = self._build_ios(run, report.framework, subdir, folder)
             device = Simulator()
@@ -228,8 +226,11 @@ class Recorder:
                     self.log(f"{side}: installing packages and pods at {commit[:10]}")
                     seconds += rn.prepare_ios(root, js)
                 self.log(f"{side}: building for the simulator at {commit[:10]}")
-                xroot = rn.ios_root(root) if framework == REACT_NATIVE else root
-                built = xcode.build(xroot, self.ws.work / "derived", log)
+                if framework == FLUTTER:
+                    built = flutter.build_ios(root, log)
+                else:
+                    xroot = rn.ios_root(root) if framework == REACT_NATIVE else root
+                    built = xcode.build(xroot, self.ws.work / "derived", log)
                 meta = {"package": built.bundle_id, "variant": f"{built.scheme} Debug"}
                 app = self.ws.keep(commit, "sim-debug", built.path, meta)
                 if framework == REACT_NATIVE:
@@ -261,6 +262,9 @@ class Recorder:
     def _both(self, run: Run, device: "Device", base_apk: Path, head_apk: Path,
               folder: Path) -> None:
         todo = [j for j in run.journeys if j.status == NOT_COMPARED]
+        # A Flutter debug build (the only kind the iOS simulator runs) takes seconds to
+        # draw its first frame; until then the launch screen shows.
+        boot = FLUTTER_BOOT if run.platform == "ios" and run.framework == FLUTTER else 0.0
         strings = string_table(self.code)
         shots: dict[str, list[tuple[bytes, bool]]] = {}
         device.uninstall(run.app)
@@ -275,7 +279,8 @@ class Recorder:
             journey.steps = [s.to_dict() for s in found.steps]
             journey.how = journey.how or found.how
             video, taken, failed = self._take(device, runner, run.app, found.steps,
-                                              folder / _slug(journey.name) / "before-raw.mp4")
+                                              folder / _slug(journey.name) / "before-raw.mp4",
+                                              boot)
             journey.files["before_raw"] = str(video)
             shots[journey.name] = taken
             if failed:
@@ -294,7 +299,8 @@ class Recorder:
                 continue
             steps = [Step.from_dict(s) for s in journey.steps]
             video, taken, failed = self._take(device, runner, run.app, steps,
-                                              folder / _slug(journey.name) / "after-raw.mp4")
+                                              folder / _slug(journey.name) / "after-raw.mp4",
+                                              boot)
             journey.files["after_raw"] = str(video)
             before = shots.get(journey.name, [])
             if journey.status == NEW:
@@ -344,16 +350,19 @@ class Recorder:
 
     @staticmethod
     def _take(device: "Device", runner: Runner, app: str, steps: list[Step],
-              dest: Path) -> tuple[Path, list[tuple[bytes, bool]], str]:
+              dest: Path, boot: float = 0.0) -> tuple[Path, list[tuple[bytes, bool]], str]:
         """Record one journey: launch from fresh, every step, a screenshot after each, and
-        whether the screen had stopped moving when it was taken."""
+        whether the screen had stopped moving when it was taken. `boot`: seconds a slow
+        starting app may stay on its launch screen."""
         device.fresh(app)
         device.start_recording()
         failed = ""
         shots: list[tuple[bytes, bool]] = []
         try:
             device.launch(app)
-            shots.append((runner.settle(), runner.settled))
+            # the first screen that holds still is the launch screen of a slow app
+            first = runner.settle() if boot else b""
+            shots.append((runner.settle(first, boot), runner.settled))
             for n, step in enumerate(steps, 1):
                 try:
                     runner.run(step)

@@ -1,4 +1,4 @@
-"""Building a Flutter app for Android with the Flutter tool.
+"""Building a Flutter app with the Flutter tool, for Android or the iOS simulator.
 
 thennow builds the profile mode: compiled ahead of time like a release, so it runs at
 release speed and shows no debug banner, but signed with the debug key, so it installs
@@ -14,6 +14,11 @@ Flutter picks its own JDK (Android Studio's first, whatever its version), which 
 Gradle cannot run on. thennow gives Flutter a config folder of its own (`XDG_CONFIG_HOME`)
 that names the JDK the Gradle builds use, so the user's Flutter settings are not touched.
 
+For the iOS simulator Flutter builds only the debug mode (profile and release are for
+devices), so iOS recordings show Flutter's "DEBUG" banner in a corner, the same before and
+after. Flutter runs `pod install` itself. A flavor is the Android one when the Xcode project
+has a scheme of that name.
+
 All of this runs in thennow's own copy of the repository, never in the user's checkout.
 """
 
@@ -27,7 +32,7 @@ from pathlib import Path
 
 from mobile_screen_graph import SetupError
 
-from thennow.build import gradle
+from thennow.build import gradle, xcode
 from thennow.build.gradle import Apk
 
 BUILD_TIMEOUT = 45 * 60
@@ -148,15 +153,48 @@ def environment(flutter: str, sdk: Path | None = None) -> dict[str, str]:
     return env
 
 
+def ios_flavor(root: Path) -> str:
+    """The flavor to build for iOS: the Android one when a scheme has its name."""
+    schemes = root / "ios" / "Runner.xcodeproj" / "xcshareddata" / "xcschemes"
+    chosen = flavor(root) if (root / "android").is_dir() else ""
+    return chosen if chosen and (schemes / f"{chosen}.xcscheme").is_file() else ""
+
+
+def ios_command(root: Path, flutter: str, chosen: str) -> list[str]:
+    cmd = [flutter, "build", "ios", "--simulator", "--debug"]
+    if chosen:
+        cmd += ["--flavor", chosen]
+        if (root / "lib" / f"main_{chosen}.dart").is_file():
+            cmd += ["-t", f"lib/main_{chosen}.dart"]
+    return cmd
+
+
 def build(root: Path, sdk: Path, log: Path) -> Apk:
     """Fetch the packages and build the profile APK of the app at `root`."""
     flutter = tool(*pinned(root))
     chosen = flavor(root)
-    env = environment(flutter, sdk)
+    seconds = _run(root, [[flutter, "pub", "get"], command(root, flutter, chosen)],
+                   environment(flutter, sdk), log)
+    name = f"{chosen}Profile" if chosen else "profile"
+    return gradle.apk_in(root / "build" / "app" / "outputs" / "apk", name, seconds)
+
+
+def build_ios(root: Path, log: Path) -> xcode.App:
+    """Fetch the packages and build the debug app of the app at `root` for the simulator."""
+    if not (root / "ios").is_dir():
+        raise SetupError("this Flutter app has no ios folder")
+    flutter = tool(*pinned(root))
+    chosen = ios_flavor(root)
+    seconds = _run(root, [[flutter, "pub", "get"], ios_command(root, flutter, chosen)],
+                   environment(flutter), log)
+    return xcode.app_in(root / "build" / "ios" / "iphonesimulator", "Runner", seconds)
+
+
+def _run(root: Path, cmds: list[list[str]], env: dict[str, str], log: Path) -> float:
     started = time.monotonic()
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as out:
-        for cmd in ([flutter, "pub", "get"], command(root, flutter, chosen)):
+        for cmd in cmds:
             out.write(f"$ {' '.join(cmd)}\n")
             out.flush()
             try:
@@ -170,6 +208,4 @@ def build(root: Path, sdk: Path, log: Path) -> Apk:
                 tail = log.read_text(encoding="utf-8", errors="ignore").strip().splitlines()
                 raise SetupError(f"`flutter {' '.join(cmd[1:])}` failed. Last lines of "
                                  f"{log}:\n" + "\n".join(tail[-15:]))
-    name = f"{chosen}Profile" if chosen else "profile"
-    return gradle.apk_in(root / "build" / "app" / "outputs" / "apk", name,
-                         time.monotonic() - started)
+    return time.monotonic() - started

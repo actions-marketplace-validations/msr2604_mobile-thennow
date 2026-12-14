@@ -88,7 +88,11 @@ def build(root: Path, derived: Path, log: Path, name: str = "") -> App:
 
 
 def _app(derived: Path, name: str, seconds: float) -> App:
-    products = derived / "Build" / "Products" / "Debug-iphonesimulator"
+    return app_in(derived / "Build" / "Products" / "Debug-iphonesimulator", name, seconds)
+
+
+def app_in(products: Path, name: str, seconds: float) -> App:
+    """The app (not an extension) built into `products`, the one named `name` if any."""
     apps = []
     for app in sorted(products.glob("*.app")):
         info = app / "Info.plist"

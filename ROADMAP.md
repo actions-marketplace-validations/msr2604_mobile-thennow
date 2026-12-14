@@ -87,6 +87,15 @@ change". First run about 11 minutes (6 min build), later builds about 1 minute. 
 tried first and cannot be built today: a plugin pulls a pre-release Android library that
 needs a newer compile SDK than the app sets.
 
+Flutter on iOS works too (2026-12-13). The simulator runs only debug builds, so both videos
+show Flutter's "DEBUG" banner; it is the same before and after. A debug app takes seconds to
+draw its first frame, so on iOS the recorder waits up to 20 seconds past the launch screen.
+The iOS flavor is the Android one when an Xcode scheme of that name exists. Tested on Lichess
+from app start: a bigger red greeting on Home is flagged as changed, and a rename there is
+"no visible change". First base build about 3.5 minutes, head build under 1 minute.
+Lichess asks for notification permission at launch; the alert stays in both videos until
+iOS taps work.
+
 ### Phase 3: Android Views
 
 **Exit:** the same checks on Wikipedia Android.
@@ -103,7 +112,7 @@ Not done: custom views named in XML layouts are not traced back to their layouts
 - Headless simulator setup, install, launch, record
 - xcodebuild with incremental derived data
 - UI tree and input on iOS (open decision 1)
-- Flutter on iOS (React Native on iOS is done)
+- Flutter and React Native on iOS: done (taps wait for the iOS driver)
 
 **Exit:** the same checks on Wikipedia iOS and on the signed-out part of Ice Cubes.
 
