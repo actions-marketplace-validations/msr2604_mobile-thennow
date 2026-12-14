@@ -58,6 +58,14 @@ on real PRs.
 **Exit:** the same checks on one Flutter app and one React Native app, both usable signed
 out. Bluesky is behind sign-in on native, so another React Native app is needed here.
 
+**Status (2026-12-13):** React Native on Android works. thennow installs the project's
+packages with its own package manager (again only when the lock file changes), writes a
+production JavaScript bundle into the app, and builds the debug variant, so no Metro server
+is needed and no developer warnings show. Tested on BlueWallet (no account needed): a
+bigger logo on About is flagged as changed, and a rename in Language is "no visible
+change". The explorer reached each screen in 2 taps. First run about 14 minutes (9.5 min
+Gradle build), later runs about 4 minutes. React Native on iOS and Flutter are not done.
+
 ### Phase 3: Android Views
 
 **Exit:** the same checks on Wikipedia Android.
