@@ -37,9 +37,11 @@ def rgb(png: bytes) -> bytes:
     return done.stdout
 
 
-def same(a: bytes, b: bytes) -> bool:
-    """Do two screenshots show the same thing? Rows that are byte-for-byte equal are
-    skipped; in the others a pixel differs when a channel moves by PIXEL_STEP or more."""
+def same(a: bytes, b: bytes, skip_top: float = 0.0) -> bool:
+    """Do two screenshots show the same thing? `skip_top`: the share of the height, from
+    the top, left out (the status bar: its clock moves between two recordings). Rows that
+    are byte-for-byte equal are skipped; in the others a pixel differs when a channel moves
+    by PIXEL_STEP or more."""
     if a == b:
         return True
     (wa, ha), (wb, hb) = size(a), size(b)
@@ -49,7 +51,7 @@ def same(a: bytes, b: bytes) -> bool:
     stride = wa * 3
     allowed = int(wa * ha * SHARE_ALLOWED)
     differ = 0
-    for y in range(ha):
+    for y in range(int(ha * skip_top), ha):
         ra, rb = pa[y * stride:(y + 1) * stride], pb[y * stride:(y + 1) * stride]
         if ra == rb:
             continue

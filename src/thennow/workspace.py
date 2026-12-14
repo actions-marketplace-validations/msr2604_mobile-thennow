@@ -48,19 +48,25 @@ class Workspace:
         shutil.rmtree(self.work, ignore_errors=True)
 
     # ---- built apps -----------------------------------------------------------------
-    def cached(self, commit: str, variant: str) -> tuple[Path, dict[str, Any]] | None:
-        apk = self.builds / f"{commit}-{variant}.apk"
-        meta = apk.with_suffix(".json")
-        if apk.exists() and meta.exists():
-            return apk, json.loads(meta.read_text(encoding="utf-8"))
+    def cached(self, commit: str, variant: str, ext: str = ".apk"
+               ) -> tuple[Path, dict[str, Any]] | None:
+        """A build kept from an earlier run: an APK file, or an iOS .app folder."""
+        built = self.builds / f"{commit}-{variant}{ext}"
+        meta = self.builds / f"{commit}-{variant}.json"
+        if built.exists() and meta.exists():
+            return built, json.loads(meta.read_text(encoding="utf-8"))
         return None
 
-    def keep(self, commit: str, variant: str, apk: Path, meta: dict[str, Any]) -> Path:
+    def keep(self, commit: str, variant: str, built: Path, meta: dict[str, Any]) -> Path:
         self.builds.mkdir(parents=True, exist_ok=True)
-        dest = self.builds / f"{commit}-{variant}.apk"
-        shutil.copy2(apk, dest)
-        dest.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n",
-                                             encoding="utf-8")
+        dest = self.builds / f"{commit}-{variant}{built.suffix}"
+        if built.is_dir():
+            shutil.rmtree(dest, ignore_errors=True)
+            shutil.copytree(built, dest, symlinks=True)
+        else:
+            shutil.copy2(built, dest)
+        (self.builds / f"{commit}-{variant}.json").write_text(json.dumps(meta, indent=2) + "\n",
+                                                              encoding="utf-8")
         return dest
 
     # ---- saved paths (R12) ------------------------------------------------------------
@@ -76,3 +82,9 @@ class Workspace:
         self.paths_file.parent.mkdir(parents=True, exist_ok=True)
         self.paths_file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
                                    encoding="utf-8")
+
+    def forget_path(self, app: str, screen: str) -> None:
+        data = self.saved_paths()
+        if data.get(app, {}).pop(screen, None) is not None:
+            self.paths_file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
+                                       encoding="utf-8")

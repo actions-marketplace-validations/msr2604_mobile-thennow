@@ -20,8 +20,10 @@ from mobile_screen_graph import SetupError
 from thennow import __version__, finder, gitio, publish
 from thennow.build.gradle import java_home
 from thennow.device.android import avds, sdk_root, tool
+from thennow.reach import Step
 from thennow.report import render
 from thennow.run import Recorder, remove_media
+from thennow.workspace import Workspace
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,12 +64,29 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--framework")
     run.add_argument("--subdir", default="")
     run.add_argument("--avd", default="", help="the emulator to use (default: the first one)")
+    run.add_argument("--setup", default="", metavar="COMMAND",
+                     help="the project's own command that prepares a fresh copy for "
+                          "building, run in thennow's copy (for example scripts/setup ci)")
     run.add_argument("--no-post", action="store_true",
                      help="write a local page instead of posting")
     run.add_argument("--comment-on", metavar="OWNER/REPO#N",
                      help="post on this pull request instead of the one recorded")
     run.add_argument("--keep", action="store_true",
                      help="keep the local videos after a confirmed upload")
+
+    path = commands.add_parser(
+        "path", help="show the saved paths to screens, or save one by hand",
+        description="Paths are found by the explorer and saved per app and screen. Save one "
+                    "by hand when a screen needs a deep link, or to fix a path.")
+    path.add_argument("--repo", type=Path, default=Path())
+    path.add_argument("--app", help="the app's package or bundle id")
+    path.add_argument("--screen", help="the screen's name, as `thennow screens` shows it")
+    path.add_argument("--open", metavar="URL", help="first open this deep link")
+    path.add_argument("--tap", action="append", default=[], metavar="LABEL",
+                      help="then tap the element with this label (repeat for more steps)")
+    path.add_argument("--steps", metavar="LIST",
+                      help='steps in order, comma-separated: "tap:Next,open:app://saved,back"')
+    path.add_argument("--forget", action="store_true", help="remove the saved path")
 
     commands.add_parser("doctor", help="check the tools a run needs")
     clean = commands.add_parser("clean", help="remove what thennow keeps in ~/.thennow")
@@ -81,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run(args)
         if args.command == "doctor":
             return _doctor()
+        if args.command == "path":
+            return _path(args)
         if args.command == "clean":
             return _clean(args.days, args.all)
         return _screens(args)
@@ -118,7 +139,7 @@ def _run(args: argparse.Namespace) -> int:
     if target is None and not args.no_post:
         print("thennow: no pull request to post on: writing a local page "
               "(give --pr or --comment-on to post)")
-    recorder = Recorder(finder.HOME, repo, avd=args.avd)
+    recorder = Recorder(finder.HOME, repo, avd=args.avd, setup=args.setup)
     run, folder = recorder.record(base, head, args.platform or "", args.framework or "",
                                   args.subdir, args.pr, title)
     data = run.to_dict()
@@ -181,7 +202,51 @@ def _doctor() -> int:
         good.append(check("an emulator image (AVD)", bool(avds()),
                           "create one: avdmanager create avd ..."))
     good.append(check("Java 17 or newer", bool(java_home()), "install a JDK 17"))
+    print("iOS (optional)")
+    xcode_ok = shutil.which("xcrun") is not None and subprocess.run(
+        ["xcrun", "simctl", "help"], capture_output=True, check=False).returncode == 0
+    check("Xcode and simctl", xcode_ok, "install Xcode, then xcode-select -s")
+    if xcode_ok:
+        runtimes = subprocess.run(["xcrun", "simctl", "list", "runtimes", "available"],
+                                  capture_output=True, text=True, check=False).stdout
+        check("an iOS simulator runtime", "iOS" in runtimes, "add one in Xcode > Components")
     return 0 if all(good) else 1
+
+
+def _path(args: argparse.Namespace) -> int:
+    ws = Workspace(finder.HOME, args.repo.resolve())
+    saved = ws.saved_paths()
+    if not (args.app and args.screen):
+        if not saved:
+            print("no saved paths for this repository")
+        for app, screens in saved.items():
+            print(app)
+            for screen, steps in screens.items():
+                print(f"  {screen}: " + " -> ".join(Step.from_dict(s).says() for s in steps))
+        return 0
+    if args.forget:
+        ws.forget_path(args.app, args.screen)
+        print(f"forgot the path to {args.screen}")
+        return 0
+    steps = ([Step("open", url=args.open)] if args.open else []) + [
+        Step("tap", label) for label in args.tap]
+    for item in (args.steps or "").split(","):
+        action, _, value = item.strip().partition(":")
+        if not action:
+            continue
+        if action == "tap" and value:
+            steps.append(Step("tap", value))
+        elif action == "open" and value:
+            steps.append(Step("open", url=value))
+        elif action in ("back", "scroll") and not value:
+            steps.append(Step(action))
+        else:
+            raise SetupError(f"not a step: {item!r} (tap:LABEL, open:URL, back or scroll)")
+    if not steps:
+        raise SetupError("give --steps, --open URL or --tap LABEL")
+    ws.save_path(args.app, args.screen, [s.to_dict() for s in steps])
+    print(f"saved: {args.screen}: " + " -> ".join(s.says() for s in steps))
+    return 0
 
 
 def _clean(days: int, everything: bool) -> int:
