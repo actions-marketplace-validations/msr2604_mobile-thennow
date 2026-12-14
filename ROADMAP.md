@@ -64,7 +64,16 @@ production JavaScript bundle into the app, and builds the debug variant, so no M
 is needed and no developer warnings show. Tested on BlueWallet (no account needed): a
 bigger logo on About is flagged as changed, and a rename in Language is "no visible
 change". The explorer reached each screen in 2 taps. First run about 14 minutes (9.5 min
-Gradle build), later runs about 4 minutes. React Native on iOS is not done.
+Gradle build), later runs about 4 minutes.
+
+React Native on iOS works the same way: packages, then `pod install` (only when the lock
+files change), a Debug build for the simulator, and a production bundle written into the
+kept copy of the app as `main.jsbundle`, which a debug app loads when no Metro answers; the
+app is then signed again to run locally. Until journey-walker's iOS driver is out, iOS
+records only screens with a saved path, so `thennow path --start` saves "the screen the app
+opens on". Tested on BlueWallet: a bigger red empty-list text on the wallet list is flagged
+as changed, a rename there is "no visible change". First build about 3 minutes (pods 1.5,
+Xcode 1.5), later builds under 20 seconds, runs under 2 minutes.
 
 Flutter on Android works too. thennow reads Dart (classes, functions, imports, exports and
 parts) and adds one screen rule for apps that open screens through their own route helper:
@@ -94,7 +103,7 @@ Not done: custom views named in XML layouts are not traced back to their layouts
 - Headless simulator setup, install, launch, record
 - xcodebuild with incremental derived data
 - UI tree and input on iOS (open decision 1)
-- Flutter and React Native on iOS
+- Flutter on iOS (React Native on iOS is done)
 
 **Exit:** the same checks on Wikipedia iOS and on the signed-out part of Ice Cubes.
 

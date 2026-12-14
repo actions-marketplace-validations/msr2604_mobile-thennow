@@ -17,6 +17,7 @@ import importlib
 import json
 import plistlib
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -216,7 +217,7 @@ class Simulator:
         self._recording = None
         dest.parent.mkdir(parents=True, exist_ok=True)
         self._video.replace(dest)
-        self._video.parent.rmdir()
+        shutil.rmtree(self._video.parent, ignore_errors=True)   # simctl may leave a temp file
         self._video = None
         return dest
 
@@ -227,7 +228,7 @@ class Simulator:
         if self._video is not None:
             self._video.unlink(missing_ok=True)
             with contextlib.suppress(OSError):
-                self._video.parent.rmdir()
+                shutil.rmtree(self._video.parent, ignore_errors=True)
             self._video = None
 
 

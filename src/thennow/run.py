@@ -124,11 +124,11 @@ class Recorder:
             self._save(run, folder)
             return run, folder
         device: Device
-        if report.platform == "ios" and report.framework in (REACT_NATIVE, FLUTTER):
-            raise SetupError("React Native and Flutter apps are recorded on Android only "
-                             "for now: pass --platform android")
+        if report.platform == "ios" and report.framework == FLUTTER:
+            raise SetupError("Flutter apps are recorded on Android only for now: pass "
+                             "--platform android")
         if report.platform == "ios":
-            base_apk, head_apk = self._build_ios(run, subdir, folder)
+            base_apk, head_apk = self._build_ios(run, report.framework, subdir, folder)
             device = Simulator()
         else:
             sdk = sdk_root()
@@ -209,7 +209,8 @@ class Recorder:
             out.append(apk)
         return out[0], out[1]
 
-    def _build_ios(self, run: Run, subdir: str, folder: Path) -> tuple[Path, Path]:
+    def _build_ios(self, run: Run, framework: str, subdir: str,
+                   folder: Path) -> tuple[Path, Path]:
         out = []
         for side, commit in (("base", run.base), ("head", run.head)):
             cached = self.ws.cached(commit, "sim-debug", ".app")
@@ -218,13 +219,24 @@ class Recorder:
                 self.log(f"{side}: cached build of {commit[:10]}")
                 run.seconds[f"build_{side}"] = 0.0
             else:
-                src = self._checkout(commit)
+                src = self._checkout(commit, subdir, framework)
                 root = src / subdir if subdir else src
+                log = folder / f"build-{side}.log"
+                js = folder / f"js-{side}.log"
+                seconds = 0.0
+                if framework == REACT_NATIVE:
+                    self.log(f"{side}: installing packages and pods at {commit[:10]}")
+                    seconds += rn.prepare_ios(root, js)
                 self.log(f"{side}: building for the simulator at {commit[:10]}")
-                built = xcode.build(root, self.ws.work / "derived", folder / f"build-{side}.log")
+                xroot = rn.ios_root(root) if framework == REACT_NATIVE else root
+                built = xcode.build(xroot, self.ws.work / "derived", log)
                 meta = {"package": built.bundle_id, "variant": f"{built.scheme} Debug"}
                 app = self.ws.keep(commit, "sim-debug", built.path, meta)
-                run.seconds[f"build_{side}"] = built.seconds
+                if framework == REACT_NATIVE:
+                    # into the kept copy: a bundle left in Xcode's own output would be
+                    # seen by the next build's scripts (a source map upload, say)
+                    seconds += rn.bundle_ios(root, app, js)
+                run.seconds[f"build_{side}"] = round(built.seconds + seconds, 1)
             run.app, run.variant = meta["package"], meta["variant"]
             out.append(app)
         return out[0], out[1]

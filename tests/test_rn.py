@@ -54,3 +54,34 @@ def test_lock_hash_changes_with_the_lock_file(tmp_path: Path) -> None:
     first = rn.lock_hash(tmp_path)
     (tmp_path / "package-lock.json").write_text("b")
     assert rn.lock_hash(tmp_path) != first
+
+
+def test_ios_bundle_goes_into_the_app_as_main_jsbundle(tmp_path: Path) -> None:
+    _touch(tmp_path, "index.js", "index.ios.js")
+    app = tmp_path / "Build" / "Shop.app"
+    cmd = rn.bundle_command(tmp_path, app, "ios", app / "main.jsbundle")
+    assert cmd[cmd.index("--platform") + 1] == "ios"
+    assert cmd[cmd.index("--dev") + 1] == "false"
+    assert cmd[cmd.index("--entry-file") + 1] == "index.ios.js"
+    assert cmd[cmd.index("--bundle-output") + 1] == str(app / "main.jsbundle")
+
+
+def test_pods_install_only_when_the_locks_change(tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    _touch(tmp_path, "package-lock.json", "ios/Podfile", "ios/Podfile.lock")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "ios" / "Pods").mkdir()
+    ran: list[str] = []
+    monkeypatch.setattr(rn, "_run", lambda cmd, *_: ran.append(" ".join(cmd[:2])))
+    log = tmp_path / "js.log"
+    rn.prepare_ios(tmp_path, log)
+    rn.prepare_ios(tmp_path, log)
+    assert ran == ["npm ci", "pod install"]
+    (tmp_path / "ios" / "Podfile.lock").write_text("changed")
+    rn.prepare_ios(tmp_path, log)
+    assert ran[-1] == "pod install"
+
+
+def test_ios_root_needs_a_podfile(tmp_path: Path) -> None:
+    with pytest.raises(SetupError, match="Podfile"):
+        rn.ios_root(tmp_path)
