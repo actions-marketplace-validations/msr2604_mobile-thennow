@@ -21,7 +21,7 @@ from journey_core.llm import LLM, ClaudeCodeLLM
 from mobile_screen_graph import SetupError
 
 from thennow import __version__, finder, media
-from thennow.build import gradle, xcode
+from thennow.build import gradle, rn, xcode
 from thennow.device.android import Emulator, sdk_root
 from thennow.device.ios import Simulator
 from thennow.reach import Explorer, Found, Goal, Runner, Step, related_files, string_table, texts
@@ -30,6 +30,7 @@ from thennow.workspace import Workspace
 
 SCHEMA = 1
 STATUS_BAR = {"android": 0.035, "ios": 0.065}   # its share of the screen's height
+REACT_NATIVE = "react-native"
 MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
           "safety": "behind a step a test never takes"}
@@ -122,6 +123,9 @@ class Recorder:
             self._save(run, folder)
             return run, folder
         device: Device
+        if report.platform == "ios" and report.framework == REACT_NATIVE:
+            raise SetupError("React Native is recorded on Android only for now: "
+                             "pass --platform android")
         if report.platform == "ios":
             base_apk, head_apk = self._build_ios(run, subdir, folder)
             device = Simulator()
@@ -175,7 +179,8 @@ class Recorder:
         out = []
         for side, commit in (("base", run.base), ("head", run.head)):
             src = self._checkout(commit)
-            root = src / subdir if subdir else src
+            js = src / subdir if subdir else src
+            root = rn.android_root(js) if report.framework == REACT_NATIVE else js
             name = gradle.variant(root, gradle.app_module(root))
             cached = self.ws.cached(commit, name)
             if cached is not None:
@@ -183,6 +188,9 @@ class Recorder:
                 self.log(f"{side}: cached build of {commit[:10]}")
                 run.seconds[f"build_{side}"] = 0.0
             else:
+                if root is not js:
+                    self.log(f"{side}: installing packages and bundling the JavaScript")
+                    run.seconds[f"js_{side}"] = rn.prepare(js, folder / f"js-{side}.log")
                 self.log(f"{side}: building {name} at {commit[:10]}")
                 built = gradle.build(root, gradle.app_module(root), name, sdk,
                                      folder / f"build-{side}.log")
