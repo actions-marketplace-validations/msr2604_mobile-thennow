@@ -190,6 +190,10 @@ Build order (plan, 2026-12-14):
 5. Watch mode: builds and records the base while the developer works.
 6. CI mode and the IDE button, after the above has been used for a while.
 
+Status (2026-12-14): 1 to 4 built, and the first half of 5 (`prepare` and `watch` build the
+base ahead; recording the base ahead is left). A run holds a lock on thennow's copy of the
+repository, so a watch build and a run never check out over each other.
+
 ## V4: Team memory
 
 - Shared cache of saved paths and noise masks, in storage the team owns

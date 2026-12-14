@@ -144,6 +144,11 @@ class Recorder:
 
     def record(self, base: str, head: str, platform: str = "", framework: str = "",
                subdir: str = "", pr: int | None = None, title: str = "") -> tuple[Run, Path]:
+        with self.ws.lock():
+            return self._record(base, head, platform, framework, subdir, pr, title)
+
+    def _record(self, base: str, head: str, platform: str, framework: str, subdir: str,
+                pr: int | None, title: str) -> tuple[Run, Path]:
         started = time.monotonic()
         report = finder.find_in_repo(self.ws.repo, base, head, platform, framework, subdir)
         run = Run(run_id(report.head), str(self.ws.repo), report.base, report.head,
@@ -221,11 +226,33 @@ class Recorder:
             self.log(f"controls: {', '.join(j.name for j in chosen)}")
         return chosen
 
+    def prepare(self, base: str, platform: str = "", framework: str = "",
+                subdir: str = "") -> Path:
+        """Build `base` ahead of time (watch mode), so the next run of a change on top of it
+        finds the build in the cache and builds only the change."""
+        with self.ws.lock(wait=False):
+            return self._prepare(base, platform, framework, subdir)
+
+    def _prepare(self, base: str, platform: str, framework: str, subdir: str) -> Path:
+        report = finder.find_in_repo(self.ws.repo, base, base, platform, framework, subdir)
+        run = Run(run_id(report.base), str(self.ws.repo), report.base, report.base,
+                  report.platform, report.framework)
+        folder = self.home / "runs" / f"prepare-{run.id}"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.code = self.ws.src / subdir if subdir else self.ws.src
+        if report.platform == "ios":
+            return self._build_ios(run, report.framework, subdir, folder, ("base",))[0]
+        sdk = sdk_root()
+        if sdk is None:
+            raise SetupError("the Android SDK was not found: set ANDROID_HOME")
+        return self._build(run, report, subdir, sdk, folder, ("base",))[0]
+
     # ---- builds ------------------------------------------------------------------------
     def _build(self, run: Run, report: Report, subdir: str, sdk: Path,
-               folder: Path) -> tuple[Path, Path]:
+               folder: Path, sides: tuple[str, ...] = ("base", "head")) -> list[Path]:
         out = []
-        for side, commit in (("base", run.base), ("head", run.head)):
+        for side in sides:
+            commit = run.base if side == "base" else run.head
             src = self._checkout(commit, subdir, report.framework)
             app = src / subdir if subdir else src
             if report.framework == FLUTTER:
@@ -256,12 +283,13 @@ class Recorder:
                 run.seconds[f"build_{side}"] = built.seconds
             run.app, run.variant = meta["package"], meta["variant"]
             out.append(apk)
-        return out[0], out[1]
+        return out
 
     def _build_ios(self, run: Run, framework: str, subdir: str,
-                   folder: Path) -> tuple[Path, Path]:
+                   folder: Path, sides: tuple[str, ...] = ("base", "head")) -> list[Path]:
         out = []
-        for side, commit in (("base", run.base), ("head", run.head)):
+        for side in sides:
+            commit = run.base if side == "base" else run.head
             cached = self.ws.cached(commit, "sim-debug" + self.build_tag, ".app")
             if cached is not None:
                 app, meta = cached
@@ -292,7 +320,7 @@ class Recorder:
                 run.seconds[f"build_{side}"] = round(built.seconds + seconds, 1)
             run.app, run.variant = meta["package"], meta["variant"]
             out.append(app)
-        return out[0], out[1]
+        return out
 
     def _checkout(self, commit: str, app: str = "", framework: str = "") -> Path:
         """The source at `commit`, prepared by the project's setup command. For a Flutter

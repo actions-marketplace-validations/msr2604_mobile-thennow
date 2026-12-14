@@ -7,11 +7,16 @@ Base and head are built in the same copy one after the other, so the second buil
 incremental.
 """
 
+import fcntl
 import hashlib
 import json
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from mobile_screen_graph import SetupError
 
 from thennow import gitio
 
@@ -34,6 +39,22 @@ class Workspace:
         self.sign_in_file = home / "cache" / "paths" / f"{self.key}.sign-in.json"
 
     # ---- the copy ------------------------------------------------------------------
+    @contextmanager
+    def lock(self, wait: bool = True) -> Iterator[None]:
+        """Hold the copy of this repository: one run, or one prepare, at a time. With
+        `wait` False, a held copy is a SetupError at once."""
+        self.work.mkdir(parents=True, exist_ok=True)
+        with (self.work / "lock").open("w") as held:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                raise SetupError("another thennow run is using this repository's copy") \
+                    from None
+            try:
+                yield
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+
     def checkout(self, commit: str) -> Path:
         """The source at `commit`, in thennow's copy. Files git ignores (build folders)
         are kept between checkouts so builds stay incremental."""

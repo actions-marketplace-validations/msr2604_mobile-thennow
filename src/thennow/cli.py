@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from mobile_screen_graph import SetupError
@@ -86,28 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--keep", action="store_true",
                      help="keep the local videos after a confirmed upload")
 
-    verify = commands.add_parser(
-        "verify", help="record the work in this checkout, committed or not, before and after",
-        description="For a coding agent or a developer: compare the checkout as it is "
-                    "(uncommitted and new files too) with where the branch left the default "
-                    "branch. Posts on the branch's open pull request, or writes a local page. "
-                    "Exit code: 0 done, 3 unexpected change, 4 could not verify, 2 error.")
-    _verify_options(verify)
-    verify.add_argument("--json", type=Path, metavar="FILE",
-                        help="also write a summary here, for an agent to read")
-    start = commands.add_parser(
-        "start", help="start `verify` in the background and return at once",
-        description="Start `thennow verify` as a job; `thennow status` says how it is doing. "
-                    "One job runs at a time.")
-    _verify_options(start)
-    status = commands.add_parser("status", help="how a background job is doing")
-    status.add_argument("job", nargs="?", default="", help="the job id (default: the latest)")
-    hook = commands.add_parser(
-        "hook", help="start `verify` on every git push, in the background",
-        description="Install a pre-push hook that starts `thennow verify --committed` as a "
-                    "background job with these options. It never blocks or fails the push.")
-    hook.add_argument("action", choices=["install", "remove"])
-    _verify_options(hook)
+    _agent_commands(commands)
 
     path = commands.add_parser(
         "path", help="show the saved paths to screens, or save one by hand",
@@ -125,8 +105,6 @@ def _parser() -> argparse.ArgumentParser:
                       help="the screen is the one the app opens on: no steps")
     path.add_argument("--forget", action="store_true", help="remove the saved path")
 
-    commands.add_parser("mcp", help="serve verify_start and verify_status to a coding agent "
-                                    "(MCP over stdio)")
     commands.add_parser("doctor", help="check the tools a run needs")
     clean = commands.add_parser("clean", help="remove what thennow keeps in ~/.thennow")
     clean.add_argument("--days", type=int, default=7,
@@ -134,6 +112,48 @@ def _parser() -> argparse.ArgumentParser:
     clean.add_argument("--all", action="store_true",
                        help="also remove copies of repositories, builds and saved paths")
     return parser
+
+
+def _agent_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    """verify, start, status, hook, prepare, watch and mcp: thennow for agents (V3)."""
+    verify = commands.add_parser(
+        "verify", help="record the work in this checkout, committed or not, before and after",
+        description="For a coding agent or a developer: compare the checkout as it is "
+                    "(uncommitted and new files too) with where the branch left the default "
+                    "branch. Posts on the branch's open pull request, or writes a local page. "
+                    "Exit code: 0 done, 3 unexpected change, 4 could not verify, 2 error.")
+    _verify_options(verify)
+    verify.add_argument("--json", type=Path, metavar="FILE",
+                        help="also write a summary here, for an agent to read")
+    start = commands.add_parser(
+        "start", help="start `verify` in the background and return at once",
+        description="Start `thennow verify` as a job; `thennow status` says how it is doing. "
+                    "One job runs at a time.")
+    _verify_options(start)
+    for name, words in (("prepare", "build where the branch left the default branch, ahead "
+                                    "of time, so the next verify builds only the change"),
+                        ("watch", "keep doing `prepare` as the branch moves, until stopped")):
+        cmd = commands.add_parser(name, help=words)
+        cmd.add_argument("--repo", type=Path, default=Path(), help="the app's repository")
+        cmd.add_argument("--base", default="", metavar="BRANCH")
+        for flag in ("--platform", "--framework"):
+            cmd.add_argument(flag, default="")
+        cmd.add_argument("--subdir", default="")
+        cmd.add_argument("--setup", default="", metavar="COMMAND")
+        cmd.add_argument("--build-arg", action="append", default=[], metavar="ARG")
+        if name == "watch":
+            cmd.add_argument("--every", type=int, default=60, metavar="SECONDS",
+                             help="how often to look at the branch (default 60)")
+    status = commands.add_parser("status", help="how a background job is doing")
+    status.add_argument("job", nargs="?", default="", help="the job id (default: the latest)")
+    hook = commands.add_parser(
+        "hook", help="start `verify` on every git push, in the background",
+        description="Install a pre-push hook that starts `thennow verify --committed` as a "
+                    "background job with these options. It never blocks or fails the push.")
+    hook.add_argument("action", choices=["install", "remove"])
+    _verify_options(hook)
+    commands.add_parser("mcp", help="serve verify_start and verify_status to a coding agent "
+                                    "(MCP over stdio)")
 
 
 def _command(args: argparse.Namespace) -> int:
@@ -150,6 +170,8 @@ def _command(args: argparse.Namespace) -> int:
         return 0
     if args.command == "hook":
         return _hook(args)
+    if args.command in ("prepare", "watch"):
+        return _watch(args, forever=args.command == "watch")
     if args.command == "mcp":
         agent.serve(agent.Jobs(finder.HOME))
         return 0
@@ -294,6 +316,33 @@ def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: s
         remove_media(folder)                # the upload is confirmed (R27)
         print(f"local videos removed; the report stays in {folder}")
     return run, str(url)
+
+
+def _watch(args: argparse.Namespace, forever: bool,
+           sleep: Callable[[float], None] = time.sleep) -> int:
+    repo: Path = args.repo.resolve()
+    recorder = Recorder(finder.HOME, repo, setup=args.setup, build_args=args.build_arg)
+    done = ""
+    try:
+        while True:
+            fork = gitio.fork_point(repo, args.base)
+            if fork != done:
+                try:
+                    built = recorder.prepare(fork, args.platform, args.framework,
+                                             args.subdir)
+                except SetupError as err:
+                    if not forever:
+                        raise
+                    print(f"thennow watch: {fork[:10]} not built yet: {err}")
+                else:
+                    done = fork
+                    print(f"ready: {fork[:10]} is built ({built.name})")
+            if not forever:
+                return 0
+            sleep(args.every)
+    except KeyboardInterrupt:
+        print("thennow watch: stopped")
+        return 0
 
 
 HOOK_MARK = "# thennow pre-push hook"

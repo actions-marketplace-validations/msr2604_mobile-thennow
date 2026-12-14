@@ -46,6 +46,7 @@ to a test server unless built with
 .venv/bin/thennow start                     # the same in the background; then:
 .venv/bin/thennow status                    # running, done (with the result) or failed
 .venv/bin/thennow hook install              # start verify on every git push, never blocking
+.venv/bin/thennow watch                     # build the base ahead while you work
 .venv/bin/thennow mcp                       # verify_start / verify_status over MCP (stdio)
 ```
 
