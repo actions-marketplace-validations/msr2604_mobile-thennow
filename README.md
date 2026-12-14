@@ -6,7 +6,7 @@ thennow reads a PR's diff, finds the screens it touches, records the same journe
 base build and the PR build, and posts both side by side on the PR. It runs on your own
 machine with a headless emulator or simulator.
 
-**Status:** Phases 1 and 4 in progress. The screen finder works without a device. The
+**Status:** Phases 1, 3 and 4 in progress. The screen finder works without a device. The
 recorder builds both versions (Gradle, or xcodebuild for the simulator) and records on a
 headless emulator or simulator. Taps on iOS wait for journey-walker's iOS driver. React
 Native and Flutter come next. V1 records signed-out screens only.

@@ -176,7 +176,7 @@ class Recorder:
         for side, commit in (("base", run.base), ("head", run.head)):
             src = self._checkout(commit)
             root = src / subdir if subdir else src
-            name = gradle.variant(root)
+            name = gradle.variant(root, gradle.app_module(root))
             cached = self.ws.cached(commit, name)
             if cached is not None:
                 apk, meta = cached

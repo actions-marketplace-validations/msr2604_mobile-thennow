@@ -47,7 +47,8 @@ and nothing is left behind but the device and cache.
 On Now in Android a visible change is flagged after the right step, a code-only change is
 marked "no visible change", and the comment is posted and then updated in place. Not done:
 emulator snapshots, navigation-path replay (Nav3 has no paths in the graph), `setup android`.
-The explorer needs the Claude Code CLI signed in; it is not yet tried on a real run.
+The explorer (Claude Code CLI login) found Now in Android's Saved screen in one tap with no
+saved path, and Wikipedia Android's Search screen through onboarding in seven.
 
 ### Phase 2: Flutter and React Native on Android
 
@@ -60,6 +61,13 @@ out. Bluesky is behind sign-in on native, so another React Native app is needed 
 ### Phase 3: Android Views
 
 **Exit:** the same checks on Wikipedia Android.
+
+**Status (2026-12-13):** a changed layout, string, drawable or style is traced to the code
+that uses it (`R.layout.x`, view binding, `<include>`, styles), and the walk starts there.
+The build uses the default flavor (`isDefault`) when there is no demo one. On Wikipedia
+Android a bigger search icon is flagged on the Search screen only, and a parameter rename is
+"no visible change". The Phase 0 golden set gives the same results as before.
+Not done: custom views named in XML layouts are not traced back to their layouts.
 
 ### Phase 4: iOS (SwiftUI and UIKit)
 

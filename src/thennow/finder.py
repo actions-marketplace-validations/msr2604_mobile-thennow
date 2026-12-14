@@ -19,7 +19,7 @@ from mobile_screen_graph import (
     guess_platform,
 )
 
-from thennow import gitio, lang, paths, surfaces, walk
+from thennow import gitio, lang, paths, resources, surfaces, walk
 from thennow.gitio import FileChange
 from thennow.graph import CodeGraph, Decl
 from thennow.paths import Bucket
@@ -63,6 +63,8 @@ def find(root: Path, changes: list[FileChange], platform: str = "", framework: s
     report = Report("", "", where.value, how.value)
 
     sorted_files = _sort(changes, exts, subdir, report)
+    if where is Platform.ANDROID:
+        sorted_files = _with_resources(code_root, changes, subdir, exts, sorted_files, report)
     if not sorted_files:
         report.pr_class = PrClass.NO_SOURCE if report.possible else PrClass.NONE
         return report
@@ -77,6 +79,28 @@ def find(root: Path, changes: list[FileChange], platform: str = "", framework: s
     reaches = _walk(sorted_files, graph, found, report)
     _rank(reaches, graph, found, report)
     return report
+
+
+def _with_resources(code_root: Path, changes: list[FileChange], subdir: str,
+                    exts: tuple[str, ...], files: list[FileChange],
+                    report: Report) -> list[FileChange]:
+    """Add the code lines that use the changed Android resources (layouts, strings,
+    drawables...) to the files to walk."""
+    prefix = f"{subdir.strip('/')}/" if subdir else ""
+    inside = [FileChange(c.path[len(prefix):], c.status, c.lines, c.removed, c.added)
+              for c in changes if c.status != "D" and c.path.startswith(prefix)]
+    found = resources.uses(code_root, inside, exts)
+    report.notes += found.notes
+    merged = {f.path: f for f in files}
+    for use in found.changes:
+        if use.path in merged:
+            old = merged[use.path]
+            merged[use.path] = FileChange(old.path, old.status,
+                                          sorted({*old.lines, *use.lines}), old.removed,
+                                          old.added)
+        else:
+            merged[use.path] = use
+    return list(merged.values())
 
 
 def _sort(changes: list[FileChange], exts: tuple[str, ...], subdir: str,

@@ -229,11 +229,14 @@ class Emulator:
                 self._shell(f"pm grant {package} {name} 2>/dev/null || true")
 
     def launch(self, package: str) -> None:
-        out = self._shell(f"cmd package resolve-activity --brief {package}")
-        component = out.strip().splitlines()[-1] if out.strip() else ""
-        if "/" not in component:
+        """Start the app as the home screen does: its launcher activity, with the MAIN
+        action and LAUNCHER category (some apps act on a bare start differently)."""
+        main = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
+        component = launcher(package, self._shell(
+            f"cmd package query-activities --brief {main} {package}"))
+        if not component:
             raise DeviceError(f"{package} has no launcher activity")
-        self._shell(f"am start -W -n {component}", timeout=60)
+        self._shell(f"am start -W {main} -n {component}", timeout=60)
 
     def open_url(self, url: str, package: str) -> None:
         if not re.fullmatch(r"[\w+.-]+://[^\s'\"`$\\]+", url):
@@ -306,3 +309,16 @@ class Emulator:
 
     def _shell(self, command: str, timeout: float = 30) -> str:
         return self._adb("shell", command, timeout=timeout)
+
+
+def launcher(package: str, listing: str) -> str:
+    """The app's own launcher activity from `cmd package query-activities --brief`.
+    Debug builds often add a second one for a tool (LeakCanary, Chucker), and then
+    `resolve-activity` answers with the system chooser; the tool's is skipped."""
+    found = [w for w in listing.split() if w.startswith(f"{package}/")]
+    own = [c for c in found if not _DEBUG_TOOL.search(c)]
+    return (own or found or [""])[0]
+
+
+_DEBUG_TOOL = re.compile(r"/(?:leakcanary|com\.chuckerteam|com\.facebook\.flipper|"
+                         r"com\.readystatesoftware\.chuck)\.", re.I)

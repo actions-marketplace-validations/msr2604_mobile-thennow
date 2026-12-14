@@ -20,8 +20,10 @@ FPS = 15
 
 
 # ---- screenshots ---------------------------------------------------------------------
+PNG = b"\x89PNG\r\n\x1a\n"
+
 def size(png: bytes) -> tuple[int, int]:
-    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+    if not png.startswith(PNG):
         raise ValueError("not a PNG")
     width, height = struct.unpack(">II", png[16:24])
     return width, height

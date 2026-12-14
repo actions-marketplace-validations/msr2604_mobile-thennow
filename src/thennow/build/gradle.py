@@ -52,13 +52,48 @@ def app_module(root: Path) -> str:
                      + ". Name one in thennow.yml as `module:`")
 
 
-def variant(root: Path) -> str:
-    """`demoDebug` when the project declares a demo flavor, else `debug`."""
+def variant(root: Path, module: str = ":app") -> str:
+    """`demoDebug` when the project declares a demo flavor; else the debug build of the
+    app module's default flavor (`isDefault = true`) or, failing that, its first flavor;
+    else `debug`."""
     for script in [*root.glob("*/build.gradle*"), *root.glob("build-logic/**/*.kt"),
                    *root.glob("buildSrc/**/*.kt")]:
         if _DEMO_FLAVOR.search(script.read_text(encoding="utf-8", errors="ignore")):
             return "demoDebug"
+    folder = root.joinpath(*module.strip(":").split(":"))
+    for script in sorted(folder.glob("build.gradle*")):
+        names, default = flavors(script.read_text(encoding="utf-8", errors="ignore"))
+        if names:
+            return f"{default or names[0]}Debug"
     return "debug"
+
+
+_FLAVOR = re.compile(r"""^\s*(?:create\(\s*["'](\w+)["']\s*\)|register\(\s*["'](\w+)["']\s*\)|"""
+                     r"""(\w+))\s*\{""")
+_IS_DEFAULT = re.compile(r"\bisDefault(?:\.set\()?\s*=?\s*true\b")
+
+
+def flavors(script: str) -> tuple[list[str], str]:
+    """The flavor names declared in one `productFlavors { }` block of a build script, and
+    the one marked `isDefault` ("" when none is)."""
+    at = script.find("productFlavors")
+    if at < 0 or "{" not in script[at:]:
+        return [], ""
+    start = script.index("{", at) + 1
+    names: list[str] = []
+    default = ""
+    depth = 1
+    for line in script[start:].splitlines():
+        if depth == 1:
+            match = _FLAVOR.match(line)
+            if match is not None:
+                names.append(next(g for g in match.groups() if g))
+        if depth >= 2 and names and _IS_DEFAULT.search(line):
+            default = default or names[-1]
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            break
+    return names, default
 
 
 def java_home() -> str:
