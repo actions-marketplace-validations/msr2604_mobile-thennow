@@ -79,10 +79,10 @@ def parse_diff(text: str) -> list[FileChange]:
             current.status = "D"
         elif line.startswith("rename to "):
             current.status, current.path = "R", line[len("rename to "):]
-        elif line.startswith("+++ b/"):
-            current.path = line[len("+++ b/"):]
+        elif line.startswith("+++ b/"):               # git ends a path with a space in a tab
+            current.path = line[len("+++ b/"):].removesuffix("\t")
         elif line.startswith("--- a/") and current.status == "D":
-            current.path = line[len("--- a/"):]
+            current.path = line[len("--- a/"):].removesuffix("\t")
     return found
 
 

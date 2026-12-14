@@ -127,6 +127,15 @@ thennow never signs in to the app under test. A screen behind sign-in is listed 
 sign-in" and not recorded. Demo and fake-data build variants are used when a project has
 them.
 
+### V1 check (2026-12-13)
+
+Golden set unchanged (0 missed, 2 false alarms). 16 device runs, one visible and one
+code-only change for each of Compose, Views, React Native (Android and iOS), Flutter
+(Android and iOS), UIKit and SwiftUI: all 16 give the expected answer, 72 to 482 s with
+builds cached. Two fixes came out of it: paths with a space in the diff, and a longer
+settle for a first screen that loads over the network. Details:
+[docs/eval/v1-check.md](docs/eval/v1-check.md).
+
 ## V2: Change detection
 
 - Boxes on the regions that changed between before and after
