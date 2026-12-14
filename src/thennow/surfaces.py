@@ -24,6 +24,8 @@ from thennow.graph import CodeGraph, Decl
 
 SCREEN, DIALOG = "screen", "dialog"
 _NAV3_ENTRY = re.compile(r"\bentry\s*<\s*(?:[\w.]+\.)?(\w+)\s*>")
+# a Dart member that returns a route: `static Route<void> buildRoute(...)`
+_ROUTE_MEMBER = re.compile(r"\b\w*Route\s*(?:<[^<>;{}]*(?:<[^<>;{}]*>[^<>;{}]*)*>)?\s+\w+\s*\(")
 _ROUTER = 4               # view types a function must name to count as a router
 _DIALOG_NAME = re.compile(r"(?:Dialog|BottomSheet|Sheet|Modal|Popover|Popup)$")
 
@@ -87,6 +89,10 @@ def find(source: SourceMap, graph: CodeGraph, root: Path) -> Surfaces:
             if (decl.ui and not decl.preview and decl not in found.whole
                     and decl not in found.sites and _DIALOG_NAME.search(decl.name)):
                 found.whole[decl] = [Surface(decl.name, DIALOG, decl.file, decl.line)]
+    for decl in _routed(graph, root, names):
+        if decl not in found.whole and decl not in found.sites:
+            names.add(decl.name)
+            found.whole[decl] = [Surface(decl.name, SCREEN, decl.file, decl.line)]
     for decl in _edges(graph, found, names):
         found.whole[decl] = [Surface(decl.name, SCREEN, decl.file, decl.line)]
     for decl, here in found.whole.items():
@@ -127,6 +133,27 @@ def _edges(graph: CodeGraph, found: Surfaces, names: set[str]) -> list[Decl]:
             uses = [u for u in graph.users.get(decl, ()) if not u.user.preview]
             if uses and all(places(u.user) and not u.user.host and not found.at(u.user, u.line)
                             for u in uses):
+                out.append(decl)
+    return out
+
+
+def _routed(graph: CodeGraph, root: Path, names: set[str]) -> list[Decl]:
+    """Dart widgets that build the route that opens them: a member returning a route whose
+    body builds the widget itself (`static Route<void> buildRoute() =>
+    buildScreenRoute(screen: const SettingsScreen())`). An app's own route helper hides
+    the screen from the route reader; the widget's own route still says it is one."""
+    out = []
+    for file, decls in graph.decls.items():
+        if not file.endswith(".dart"):
+            continue
+        lines: list[str] = []
+        for decl in decls:
+            if not decl.ui or not decl.type or decl.preview or decl.name in names:
+                continue
+            if not lines:
+                lines = read_code(root / file).split("\n")
+            body = "\n".join(lines[decl.line:decl.end])     # past the header line
+            if _ROUTE_MEMBER.search(body) and re.search(rf"\b{re.escape(decl.name)}\s*\(", body):
                 out.append(decl)
     return out
 

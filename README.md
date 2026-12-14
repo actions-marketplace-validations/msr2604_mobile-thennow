@@ -6,12 +6,12 @@ thennow reads a PR's diff, finds the screens it touches, records the same journe
 base build and the PR build, and posts both side by side on the PR. It runs on your own
 machine with a headless emulator or simulator.
 
-**Status:** Phases 1, 3 and 4 in progress, Phase 2 started (React Native on Android). The
-screen finder works without a device. The recorder builds both versions (Gradle, or
-xcodebuild for the simulator) and records on a headless emulator or simulator. React Native
-apps are built with a bundled production JavaScript bundle, so no Metro server is needed.
-Taps on iOS wait for journey-walker's iOS driver. Flutter comes next. V1 records signed-out
-screens only.
+**Status:** Phases 1, 3 and 4 in progress, Phase 2 done on Android (React Native and
+Flutter). The screen finder works without a device. The recorder builds both versions
+(Gradle, or xcodebuild for the simulator) and records on a headless emulator or simulator.
+React Native apps are built with a bundled production JavaScript bundle, so no Metro server
+is needed. Flutter apps are built as profile APKs with the Flutter version the project pins.
+Taps on iOS wait for journey-walker's iOS driver. V1 records signed-out screens only.
 
 ```bash
 make setup

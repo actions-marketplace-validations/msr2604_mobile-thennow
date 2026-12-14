@@ -21,7 +21,7 @@ from journey_core.llm import LLM, ClaudeCodeLLM
 from mobile_screen_graph import SetupError
 
 from thennow import __version__, finder, media
-from thennow.build import gradle, rn, xcode
+from thennow.build import flutter, gradle, rn, xcode
 from thennow.device.android import Emulator, sdk_root
 from thennow.device.ios import Simulator
 from thennow.reach import Explorer, Found, Goal, Runner, Step, related_files, string_table, texts
@@ -31,6 +31,7 @@ from thennow.workspace import Workspace
 SCHEMA = 1
 STATUS_BAR = {"android": 0.035, "ios": 0.065}   # its share of the screen's height
 REACT_NATIVE = "react-native"
+FLUTTER = "flutter"
 MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
           "safety": "behind a step a test never takes"}
@@ -123,9 +124,9 @@ class Recorder:
             self._save(run, folder)
             return run, folder
         device: Device
-        if report.platform == "ios" and report.framework == REACT_NATIVE:
-            raise SetupError("React Native is recorded on Android only for now: "
-                             "pass --platform android")
+        if report.platform == "ios" and report.framework in (REACT_NATIVE, FLUTTER):
+            raise SetupError("React Native and Flutter apps are recorded on Android only "
+                             "for now: pass --platform android")
         if report.platform == "ios":
             base_apk, head_apk = self._build_ios(run, subdir, folder)
             device = Simulator()
@@ -178,22 +179,29 @@ class Recorder:
                folder: Path) -> tuple[Path, Path]:
         out = []
         for side, commit in (("base", run.base), ("head", run.head)):
-            src = self._checkout(commit)
-            js = src / subdir if subdir else src
-            root = rn.android_root(js) if report.framework == REACT_NATIVE else js
-            name = gradle.variant(root, gradle.app_module(root))
+            src = self._checkout(commit, subdir, report.framework)
+            app = src / subdir if subdir else src
+            if report.framework == FLUTTER:
+                name = "flutter-profile"
+            else:
+                root = rn.android_root(app) if report.framework == REACT_NATIVE else app
+                name = gradle.variant(root, gradle.app_module(root))
             cached = self.ws.cached(commit, name)
             if cached is not None:
                 apk, meta = cached
                 self.log(f"{side}: cached build of {commit[:10]}")
                 run.seconds[f"build_{side}"] = 0.0
             else:
-                if root is not js:
-                    self.log(f"{side}: installing packages and bundling the JavaScript")
-                    run.seconds[f"js_{side}"] = rn.prepare(js, folder / f"js-{side}.log")
-                self.log(f"{side}: building {name} at {commit[:10]}")
-                built = gradle.build(root, gradle.app_module(root), name, sdk,
-                                     folder / f"build-{side}.log")
+                log = folder / f"build-{side}.log"
+                if report.framework == FLUTTER:
+                    self.log(f"{side}: building the Flutter app (profile) at {commit[:10]}")
+                    built = flutter.build(app, sdk, log)
+                else:
+                    if report.framework == REACT_NATIVE:
+                        self.log(f"{side}: installing packages and bundling the JavaScript")
+                        run.seconds[f"js_{side}"] = rn.prepare(app, folder / f"js-{side}.log")
+                    self.log(f"{side}: building {name} at {commit[:10]}")
+                    built = gradle.build(root, gradle.app_module(root), name, sdk, log)
                 meta = {"package": built.package, "variant": built.variant}
                 apk = self.ws.keep(commit, name, built.path, meta)
                 run.seconds[f"build_{side}"] = built.seconds
@@ -221,13 +229,20 @@ class Recorder:
             out.append(app)
         return out[0], out[1]
 
-    def _checkout(self, commit: str) -> Path:
+    def _checkout(self, commit: str, app: str = "", framework: str = "") -> Path:
+        """The source at `commit`, prepared by the project's setup command. For a Flutter
+        app the setup runs with the Flutter the project pins first on PATH."""
         src = self.ws.checkout(commit)
         if self.setup:
+            env = None
+            if framework == FLUTTER:
+                root = src / app if app else src
+                env = flutter.environment(flutter.tool(*flutter.pinned(root)))
             done = subprocess.run(["/bin/sh", "-c", self.setup], cwd=src, capture_output=True,
-                                  text=True, timeout=600, check=False)
+                                  text=True, timeout=1200, check=False, env=env)
             if done.returncode:
-                raise SetupError(f"the setup command failed: {done.stderr.strip()[-300:]}")
+                tail = (done.stdout + done.stderr).strip()[-600:]
+                raise SetupError(f"the setup command failed: {tail}")
         return src
 
     # ---- the device part -----------------------------------------------------------------

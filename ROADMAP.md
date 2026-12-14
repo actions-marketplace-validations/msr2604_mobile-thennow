@@ -27,7 +27,7 @@ dependency-bump case, no result lists more than 5 screens, and every screen-file
 clean hit. Under 30 s per PR.
 
 **Status (2026-12-10):** built on branch `phase-0-screen-finder`. 0 missed, 2 false alarms on
-no-visible-change PRs, slowest PR 13.5 s, 5 of 7 screen edits clean. Flutter is not read yet.
+no-visible-change PRs, slowest PR 13.5 s, 5 of 7 screen edits clean.
 Details: [docs/eval/phase-0.md](docs/eval/phase-0.md).
 
 ### Phase 1: Android end to end (Compose)
@@ -64,7 +64,19 @@ production JavaScript bundle into the app, and builds the debug variant, so no M
 is needed and no developer warnings show. Tested on BlueWallet (no account needed): a
 bigger logo on About is flagged as changed, and a rename in Language is "no visible
 change". The explorer reached each screen in 2 taps. First run about 14 minutes (9.5 min
-Gradle build), later runs about 4 minutes. React Native on iOS and Flutter are not done.
+Gradle build), later runs about 4 minutes. React Native on iOS is not done.
+
+Flutter on Android works too. thennow reads Dart (classes, functions, imports, exports and
+parts) and adds one screen rule for apps that open screens through their own route helper:
+a widget that builds the route to itself is a screen. It builds a profile APK (no debug
+banner) with the Flutter version the project pins (fvm, version file, an exact pubspec
+version, or CI) and stops with the install command when that version is missing. Flutter
+is pointed at a JDK Gradle can use through thennow's own config folder, so the user's
+Flutter settings are not changed. Tested on Lichess (no account needed): a bigger "Theme"
+title in Settings is flagged as changed (2 taps), and a variable rename there is "no visible
+change". First run about 11 minutes (6 min build), later builds about 1 minute. Habo was
+tried first and cannot be built today: a plugin pulls a pre-release Android library that
+needs a newer compile SDK than the app sets.
 
 ### Phase 3: Android Views
 
