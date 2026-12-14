@@ -27,7 +27,8 @@ WAIT_SECONDS = 10.0             # for an element to appear (R18: wait, never sle
 SETTLE_SECONDS = 6.0            # for the screen to stop changing
 STILL_SECONDS = 1.0             # unchanged this long counts as settled (late cards load)
 OPEN_ASK_SECONDS = 3.0          # for iOS to ask "Open in …?" after a link
-MAX_STEPS = 10                  # explorer moves for one screen
+MAX_STEPS = 10                  # explorer moves for one screen, at most
+MIN_STEPS = 4                   # ... and at least, while the run's budget lasts
 MAX_CALLS = 40                  # model calls for one run: the hard token cap (section 11)
 LABEL_CHARS = 80                # a saved label keeps this much of a long one
 
@@ -73,6 +74,8 @@ class Goal:
     file: str = ""
     texts: list[str] = field(default_factory=list)
     chain: list[str] = field(default_factory=list)
+    openers: list[str] = field(default_factory=list)   # screens whose code opens it
+    start: str = ""                    # the screen the search starts on, when not the first
 
 
 @dataclass(slots=True)
@@ -82,6 +85,7 @@ class Found:
     why: str = ""                        # why it was not reached
     needs_sign_in: bool = False
     calls: int = 0
+    tried: list[dict[str, Any]] = field(default_factory=list)   # every explorer move
 
 
 # ---- running steps ---------------------------------------------------------------------
@@ -243,6 +247,11 @@ def describe(goal: Goal) -> str:
         lines.append(f"It is defined in {goal.file}.")
     if goal.chain:
         lines.append("Code on the way to it: " + " -> ".join(goal.chain[:6]))
+    if goal.openers:
+        lines.append("Screens whose code opens it: " + ", ".join(goal.openers)
+                     + ". Getting to one of them first is usually the way.")
+    if goal.start:
+        lines.append(f"The search starts on `{goal.start}`, one of those screens.")
     if goal.texts:
         lines.append("Words its code shows (some may not be on screen): "
                      + "; ".join(f"“{t}”" for t in goal.texts[:25]))
@@ -267,13 +276,21 @@ class Explorer:
         self.runner = runner
         self.budget = budget                    # model calls left in this run, shared
 
-    def find(self, goal: Goal, start: Callable[[], None]) -> Found:
+    def find(self, goal: Goal, start: Callable[[], None], moves: int = MAX_STEPS) -> Found:
+        """Look for `goal` from where `start` leaves the app, in at most `moves` moves."""
         start()
         steps: list[Step] = []
+        tried: list[dict[str, Any]] = []
         calls = 0
-        while len(steps) <= MAX_STEPS:
+
+        def gave(why: str, *, needs_sign_in: bool = False) -> Found:
+            tried.append({"end": why})
+            return Found(None, "explorer", why, needs_sign_in=needs_sign_in, calls=calls,
+                         tried=tried)
+
+        while len(steps) <= moves:
             if self.budget[0] <= 0:
-                return Found(None, "explorer", "the run's model budget is used up", calls=calls)
+                return gave("the run's model budget is used up")
             self.runner.settle()
             obs = self.runner.phone.observe(screenshot=True)
             taken = "\n".join(f"{n}. {s.says()}" for n, s in enumerate(steps, 1)) or "none"
@@ -285,26 +302,31 @@ class Explorer:
             try:
                 answer = ask_with_retry(self.llm, request).data
             except LLMError as err:
-                return Found(None, "explorer", f"the model gave no answer: {err}", calls=calls)
+                return gave(f"the model gave no answer: {err}")
             except ConfigError as err:
                 self.budget[0] = 0                  # the same for every screen: stop asking
-                return Found(None, "explorer", str(err), calls=calls)
+                return gave(str(err))
             move = answer.get("move")
+            tried.append({"move": move, "element": answer.get("element", -1),
+                          "reason": str(answer.get("reason", ""))[:200],
+                          "on_screen": [e.label[:40] for e in obs.elements
+                                        if e.label and e.area > 0][:20]})
             if move == "done":
-                return Found(steps, "explorer", calls=calls)
+                return Found(steps, "explorer", calls=calls, tried=tried)
             if move == "give_up":
-                return Found(None, "explorer", str(answer.get("reason", ""))[:200],
-                             needs_sign_in=bool(answer.get("needs_sign_in")), calls=calls)
+                return gave(str(answer.get("reason", ""))[:200],
+                            needs_sign_in=bool(answer.get("needs_sign_in")))
             step = self._step(move, answer.get("element", -1), obs)
             if step is None:
-                return Found(None, "explorer", f"the model chose an element that is not "
-                             f"there ({answer.get('element')})", calls=calls)
+                return gave(f"the model chose an element that is not there "
+                            f"({answer.get('element')})")
+            tried[-1]["step"] = step.says()
             try:
                 self.runner.run(step)
             except DeviceError as err:
-                return Found(None, "explorer", str(err), calls=calls)
+                return gave(str(err))
             steps.append(step)
-        return Found(None, "explorer", f"not reached in {MAX_STEPS} moves", calls=calls)
+        return gave(f"not reached in {moves} moves")
 
     @staticmethod
     def _step(move: object, index: object, obs: Observation) -> Step | None:

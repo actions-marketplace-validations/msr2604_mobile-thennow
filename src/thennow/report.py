@@ -27,6 +27,7 @@ class Pick:
     chain: list[str]             # from the changed declaration to the surface
     changed: list[str]           # the changed declarations that lead here
     shown_from: list[str] = field(default_factory=list)   # for a dialog: screens that show it
+    openers: list[str] = field(default_factory=list)      # for a screen: screens that open it
 
 
 @dataclass(slots=True)
@@ -77,6 +78,8 @@ def render(report: Report, everything: bool = False) -> str:
         out.append(f"    {pick.file}:{pick.line}")
         if pick.shown_from:
             out.append(f"    shown from: {', '.join(pick.shown_from)}")
+        if pick.openers:
+            out.append(f"    opened from: {', '.join(pick.openers)}")
     if report.others and not everything:
         out.append(f"    and {len(report.others)} more (--all lists them)")
     if shown:

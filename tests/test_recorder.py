@@ -16,9 +16,17 @@ from journey_core.testing import FakeLLM
 from thennow import media, publish
 from thennow.build import xcode
 from thennow.device import ios
-from thennow.reach import Explorer, Goal, Runner, Step, matching, texts
+from thennow.reach import MAX_STEPS, MIN_STEPS, Explorer, Goal, Runner, Step, matching, texts
 from thennow.report import Pick, PrClass, Report
-from thennow.run import CONTROL, NEEDS_SIGN_IN, NOT_COMPARED, SAME, Journey, Recorder
+from thennow.run import (
+    CONTROL,
+    NEEDS_SIGN_IN,
+    NOT_COMPARED,
+    SAME,
+    Journey,
+    Recorder,
+    openers_first,
+)
 from thennow.workspace import Workspace
 
 
@@ -422,3 +430,60 @@ def test_a_screen_found_to_need_sign_in_costs_no_model_call_the_next_time(
     assert "earlier run" in again.why
     rec.ws.save_path("pkg", "WalletDetails", [])      # a saved path clears the note
     assert rec.ws.needs_sign_in() == {"pkg": {}}
+
+
+# ---- getting nearer before searching -------------------------------------------------------
+def test_the_search_starts_on_a_saved_opener_and_keeps_the_way_there(tmp_path: Path) -> None:
+    phone = FakePhone()
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    rec.ws.save_path("pkg", "SavedScreen", [Step("tap", "Saved").to_dict()])
+    seen: list[str] = []
+
+    def answer(r: object) -> dict[str, object]:
+        seen.append(phone.screen)
+        return {"move": "done", "element": -1, "needs_sign_in": False, "reason": "here"}
+
+    rec._llm = FakeLLM(answer)
+    device = type("D", (), {"fresh": lambda self, app: setattr(phone, "screen", "home"),
+                            "launch": lambda self, app: None})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    detail = Journey("SavedDetail", openers=["Elsewhere", "SavedScreen"])
+    found = rec._path(run, detail, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    assert seen == ["saved"]                              # asked once the opener was open
+    assert found.steps == [Step("tap", "Saved")]          # the way there is part of the path
+    prefix = rec.llm.requests[0].prefix                   # type: ignore[attr-defined]
+    assert "Elsewhere, SavedScreen" in prefix
+    assert "starts on `SavedScreen`" in prefix
+    log = json.loads((tmp_path / "run" / "saveddetail" / "explore-base.json").read_text())
+    assert log["started_on"] == "SavedScreen"
+    assert log["moves_allowed"] == 5
+    assert log["tried"][0]["move"] == "done"
+    assert "No saved updates" in log["tried"][0]["on_screen"]
+    assert rec.ws.saved_paths()["pkg"]["SavedDetail"] == [Step("tap", "Saved").to_dict()]
+
+
+def test_every_move_is_kept_when_a_search_fails() -> None:
+    llm = FakeLLM(lambda _r: {"move": "back", "element": -1, "needs_sign_in": False,
+                              "reason": "wrong place"})
+    found = Explorer(llm, runner(FakePhone()), [40]).find(Goal("X"), lambda: None, moves=2)
+    assert found.steps is None
+    assert found.why == "not reached in 2 moves"
+    assert [t.get("step") for t in found.tried[:-1]] == ["back"] * found.calls
+    assert found.tried[-1] == {"end": "not reached in 2 moves"}
+
+
+def test_the_budget_is_shared_over_the_screens_left_to_search(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    rec.ws.save_path("pkg", "Known", [])
+    run = type("R", (), {"app": "pkg"})()
+    five = [Journey(f"S{n}") for n in range(5)]
+    assert rec._share(run, five) == 8                     # 40 calls over 5 searches
+    assert rec._share(run, [*five[:1], Journey("Known")]) == MAX_STEPS   # a saved one is free
+    rec.budget[0] = 6
+    assert rec._share(run, five) == MIN_STEPS             # never below a useful search
+
+
+def test_a_screen_that_opens_another_is_searched_first() -> None:
+    order = openers_first([Journey("Detail", openers=["List"]), Journey("Other"),
+                           Journey("List", openers=["Home"])])
+    assert [j.name for j in order] == ["List", "Detail", "Other"]

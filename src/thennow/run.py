@@ -27,6 +27,8 @@ from thennow.device.android import Emulator, sdk_root
 from thennow.device.ios import Simulator
 from thennow.reach import (
     MAX_CALLS,
+    MAX_STEPS,
+    MIN_STEPS,
     Explorer,
     Found,
     Goal,
@@ -77,6 +79,7 @@ class Journey:
     boxes: dict[str, list[list[int]]] = field(default_factory=dict)   # step: x0 y0 x1 y1
     masked: dict[str, float] = field(default_factory=dict)   # step: share left out as noise
     files: dict[str, str] = field(default_factory=dict)
+    openers: list[str] = field(default_factory=list)   # screens whose code opens it
 
 
 @dataclass(slots=True)
@@ -203,7 +206,8 @@ class Recorder:
                 journeys.append(Journey(pick.name, pick.kind, why, pick.chain, pick.file,
                                         status, detail=_LATER[pick.scope]))
                 continue
-            journeys.append(Journey(pick.name, pick.kind, why, pick.chain, pick.file))
+            journeys.append(Journey(pick.name, pick.kind, why, pick.chain, pick.file,
+                                    openers=pick.openers))
         if not journeys and report.pr_class in (PrClass.SHELL, PrClass.NO_SOURCE):
             why = ("the change is in the app shell" if report.pr_class is PrClass.SHELL
                    else "a dependency or resource changed")
@@ -351,8 +355,10 @@ class Recorder:
         device.uninstall(run.app)
         device.install(base_apk)
         runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
-        for journey in todo:
-            found = self._path(run, journey, device, runner, strings)
+        todo = openers_first(todo)
+        for n, journey in enumerate(todo):
+            found = self._path(run, journey, device, runner, strings, folder, "base",
+                               self._share(run, todo[n:]))
             if found.steps is None:
                 journey.status = NEEDS_SIGN_IN if found.needs_sign_in else NOT_REACHED
                 journey.detail = f"on base: {found.why}"
@@ -368,10 +374,12 @@ class Recorder:
                 journey.status, journey.detail = NOT_REACHED, f"on base, {failed}"
         device.uninstall(run.app)
         device.install(head_apk)
+        again = [j for j in todo if j.status == NOT_REACHED and j.kind != CONTROL
+                 and j.detail.startswith("on base:")]
         for journey in todo:
-            if (journey.status == NOT_REACHED and journey.detail.startswith("on base:")
-                    and journey.kind != CONTROL):
-                found = self._path(run, journey, device, runner, strings)
+            if journey in again:
+                found = self._path(run, journey, device, runner, strings, folder, "head",
+                                   self._share(run, again[again.index(journey):]))
                 if found.steps is None:
                     continue
                 journey.steps = [s.to_dict() for s in found.steps]
@@ -453,20 +461,29 @@ class Recorder:
                 got[journey.name].append([] if failed else taken)
         return {name: (two[0], two[1]) for name, two in got.items()}
 
+    def _share(self, run: Run, left: list[Journey]) -> int:
+        """Explorer moves for the next screen: the budget split over the screens still to
+        look for, so the first hard one cannot use it all."""
+        saved = self.ws.saved_paths().get(run.app, {})
+        searches = sum(1 for j in left if j.how != "launch" and j.name not in saved) or 1
+        return max(MIN_STEPS, min(MAX_STEPS, self.budget[0] // searches))
+
     def _path(self, run: Run, journey: Journey, device: "Device", runner: Runner,
-              strings: dict[str, str]) -> Found:
+              strings: dict[str, str], folder: Path | None = None, side: str = "",
+              moves: int = MAX_STEPS) -> Found:
         if journey.how == "launch":
             return Found([], "launch")
 
-        def start() -> None:
+        def launch() -> None:
             device.fresh(run.app)
             device.launch(run.app)
 
-        saved = self.ws.saved_paths().get(run.app, {}).get(journey.name)
+        known = self.ws.saved_paths().get(run.app, {})
+        saved = known.get(journey.name)
         if saved is not None:
             steps = [Step.from_dict(s) for s in saved]
             try:
-                start()
+                launch()
                 for step in steps:
                     runner.run(step)
                 self.log(f"{journey.name}: saved path")
@@ -485,9 +502,38 @@ class Recorder:
         files = [journey.file] if journey.file else []
         goal = Goal(journey.name, journey.kind, journey.file,
                     texts(self.code, files + related_files(self.code, journey.name, exts),
-                          strings), journey.chain)
-        self.log(f"{journey.name}: exploring")
-        found = Explorer(self.llm, runner, self.budget).find(goal, start)
+                          strings), journey.chain, journey.openers)
+        # start on the nearest screen that opens it, when a path to one is saved
+        near = sorted((len(known[o]), o) for o in journey.openers if o in known)
+        lead: list[Step] = []
+
+        def start() -> None:
+            nonlocal lead
+            launch()
+            if not near:
+                return
+            lead = [Step.from_dict(s) for s in known[near[0][1]]]
+            try:
+                for step in lead:
+                    runner.run(step)
+                goal.start = near[0][1]
+            except DeviceError as err:
+                self.log(f"{journey.name}: could not start on {near[0][1]} ({err})")
+                lead = []
+                launch()
+
+        self.log(f"{journey.name}: exploring"
+                 + (f" from {near[0][1]}" if near else "") + f", up to {moves} moves")
+        found = Explorer(self.llm, runner, self.budget).find(goal, start, moves)
+        if found.steps is not None:
+            found.steps = lead + found.steps
+        if folder is not None:
+            log = folder / _slug(journey.name) / f"explore-{side or 'run'}.json"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(json.dumps({"screen": journey.name, "started_on": goal.start,
+                                       "openers": journey.openers, "moves_allowed": moves,
+                                       "reached": found.steps is not None, "why": found.why,
+                                       "tried": found.tried}, indent=1))
         if found.steps is not None:
             self.ws.save_path(run.app, journey.name, [s.to_dict() for s in found.steps])
             self.log(f"{journey.name}: reached in {len(found.steps)} steps, path saved")
@@ -610,6 +656,12 @@ class Recorder:
 
 
 Device = Emulator | Simulator
+
+
+def openers_first(journeys: list[Journey]) -> list[Journey]:
+    """A screen that opens another goes first: once reached, the other starts from it."""
+    opening = {name for j in journeys for name in j.openers}
+    return sorted(journeys, key=lambda j: j.name not in opening)
 
 
 def _clear(journey: Journey) -> None:

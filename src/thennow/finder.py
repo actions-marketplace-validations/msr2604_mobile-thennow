@@ -11,9 +11,12 @@ from pathlib import Path
 
 from mobile_screen_graph import (
     App,
+    Certainty,
     Framework,
     Platform,
+    Scope,
     SetupError,
+    SourceMap,
     analyze,
     guess_framework,
     guess_platform,
@@ -24,9 +27,10 @@ from thennow.gitio import FileChange
 from thennow.graph import CodeGraph, Decl
 from thennow.paths import Bucket
 from thennow.report import Pick, PrClass, Report
-from thennow.surfaces import DIALOG, Surface, Surfaces
+from thennow.surfaces import DIALOG, SCREEN, Surface, Surfaces
 
 CAP = 5                                          # screens proposed for one diff
+OPENERS = 6                                      # screens named as the way into a pick
 _LATER = ("sign_in", "internal", "safety")       # scopes a signed-out recording cannot show
 HOME = Path.home() / ".thennow"
 
@@ -78,6 +82,7 @@ def find(root: Path, changes: list[FileChange], platform: str = "", framework: s
                             "proposed")
     reaches = _walk(sorted_files, graph, found, report)
     _rank(reaches, graph, found, report)
+    _openers(report, source, graph, found)
     return report
 
 
@@ -210,3 +215,83 @@ def _rank(reaches: list[walk.Reach], graph: CodeGraph, found: Surfaces,
         report.pr_class = PrClass.NO_SOURCE
     else:
         report.pr_class = PrClass.NONE
+
+
+def _openers(report: Report, source: SourceMap, graph: CodeGraph, found: Surfaces) -> None:
+    """For each picked screen, the screens that open it: the way in, for the explorer.
+
+    Two readings, so no toolkit depends on one. mobile-screen-graph's paths come from
+    navigation calls, route names included (React Native's `navigate('Name')`, Compose's
+    string routes, Android intents). The code walk finds a screen whose type another
+    screen's code names on the way to opening it (Flutter's `Navigator.push(XScreen…)`,
+    `pushViewController(X())`), even behind an app's own route helper. Navigation handed
+    up as callbacks to the app's root shows in neither: those picks get no openers."""
+    by_route: dict[str, list[tuple[int, str]]] = {}
+    home = {screen.name: screen.file for screen in source.screens}
+    reach: dict[str, tuple[set[str], set[str]]] = {}      # site file: (sources, targets)
+    for path in source.paths:
+        for site in path.sites:
+            ends = reach.setdefault(site.rsplit(":", 1)[0], (set(), set()))
+            ends[0].add(path.src)
+            ends[1].add(path.dst)
+
+    def own(site: str, src: str) -> bool:
+        """A site in the source screen's own file, or in code that few screens share. A
+        hook every screen runs, or a deep-link table, links many screens: not a way in."""
+        file = site.rsplit(":", 1)[0]
+        sources, targets = reach[file]
+        return file == home.get(src) or max(len(sources), len(targets)) < surfaces.ROUTER
+
+    for path in source.paths:
+        if (path.scope in (Scope.IN, Scope.UNSEEN) and path.src != path.dst
+                and any(own(site, path.src) for site in path.sites)):
+            # a navigation call is as near as it gets; a bare mention counts as far
+            far = 1 if path.certainty is Certainty.CALL else walk.MAX_HOPS
+            by_route.setdefault(path.dst, []).append((far, path.src))
+    anchors = {s.name: (d, s) for d, here in found.whole.items() for s in here
+               if s.kind == SCREEN}
+
+    screens = {d for d, _ in anchors.values()}
+    routers: dict[Decl, bool] = {}
+
+    def router(decl: Decl) -> bool:
+        """Code that names many screens (a link handler, a route table) can open any of
+        them: a chain through it says nothing about where one screen is opened from. A
+        hub screen's own code (a home tab that opens many screens) is not one; a screen
+        whose own declaration names many (a navigator listing its screens) is."""
+        if decl not in routers:
+            named = {d for d in graph.named_in(decl, decl.start, decl.end) if d in screens}
+            routers[decl] = len(named) >= surfaces.ROUTER
+        return routers[decl]
+
+    def direct(name: str) -> list[tuple[int, str]]:
+        ranked = list(by_route.get(name, []))
+        if name in anchors:
+            hits = walk.reach(graph, found, anchors[name][0], past_dialogs=True).hits
+            ranked += [(len(c) - 1, s.name) for s, c in hits.items()
+                       if s.kind == SCREEN and s.name != name and not router(c[-1])
+                       and not any(router(d) and d.file != s.file for d in c[1:-1])]
+        return sorted(ranked)
+
+    def passed(opener: str, screen: Surface | Pick) -> bool:
+        """A wrapper in the screen's own file (a loading shell that builds it) or a private
+        part of another screen is not where to go: what opens it is."""
+        if opener not in anchors:
+            return False
+        decl, surface = anchors[opener]
+        return decl.private or surface.file == screen.file
+
+    for pick in report.picks:
+        if pick.kind != SCREEN:
+            continue
+        ranked: list[tuple[int, str]] = []
+        for far, name in direct(pick.name):
+            if passed(name, pick):
+                ranked += [(far + more, n) for more, n in direct(name)]
+            else:
+                ranked.append((far, name))
+        names: list[str] = []
+        for _, name in sorted(ranked):
+            if name != pick.name and name not in names and not passed(name, pick):
+                names.append(name)
+        pick.openers = names[:OPENERS]

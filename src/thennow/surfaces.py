@@ -26,7 +26,7 @@ SCREEN, DIALOG = "screen", "dialog"
 _NAV3_ENTRY = re.compile(r"\bentry\s*<\s*(?:[\w.]+\.)?(\w+)\s*>")
 # a Dart member that returns a route: `static Route<void> buildRoute(...)`
 _ROUTE_MEMBER = re.compile(r"\b\w*Route\s*(?:<[^<>;{}]*(?:<[^<>;{}]*>[^<>;{}]*)*>)?\s+\w+\s*\(")
-_ROUTER = 4               # view types a function must name to count as a router
+ROUTER = 4                # view types a function must name to count as a router
 _DIALOG_NAME = re.compile(r"(?:Dialog|BottomSheet|Sheet|Modal|Popover|Popup)$")
 
 
@@ -121,7 +121,7 @@ def _edges(graph: CodeGraph, found: Surfaces, names: set[str]) -> list[Decl]:
             return False
         if user not in routers:
             views = {d for d in graph.named_in(user, user.start, user.end) if d.ui and d.type}
-            routers[user] = len(views) >= _ROUTER
+            routers[user] = len(views) >= ROUTER
         return routers[user]
 
     out = []
