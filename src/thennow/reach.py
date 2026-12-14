@@ -29,6 +29,7 @@ STILL_SECONDS = 1.0             # unchanged this long counts as settled (late ca
 OPEN_ASK_SECONDS = 3.0          # for iOS to ask "Open in …?" after a link
 MAX_STEPS = 10                  # explorer moves for one screen
 MAX_CALLS = 40                  # model calls for one run: the hard token cap (section 11)
+LABEL_CHARS = 80                # a saved label keeps this much of a long one
 
 
 class Phone(Protocol):
@@ -86,10 +87,17 @@ class Found:
 # ---- running steps ---------------------------------------------------------------------
 def matching(elements: tuple[Element, ...], step: Step) -> Element | None:
     """The element a step names: same id, or same label, clickable ones first."""
+    want = step.label.lower()
+
+    def same(label: str) -> bool:
+        have = label.strip().lower()
+        # a long label is saved cut short (Explorer._step), so its start is what it says
+        return have == want or (len(want) >= LABEL_CHARS and have.startswith(want))
+
     def fits(e: Element) -> bool:
         if step.rid and e.short_id == step.rid:
-            return not step.label or e.label.strip().lower() == step.label.lower()
-        return bool(step.label) and e.label.strip().lower() == step.label.lower()
+            return not step.label or same(e.label)
+        return bool(step.label) and same(e.label)
 
     found = [e for e in elements if fits(e) and e.area > 0]
     found.sort(key=lambda e: (not e.clickable, e.area))
@@ -306,7 +314,7 @@ class Explorer:
             return None
         e = obs.elements[index]
         if e.label or e.short_id:
-            return Step("tap", e.label.strip()[:80], e.short_id)
+            return Step("tap", e.label.strip()[:LABEL_CHARS], e.short_id)
         w, h = obs.size
         x, y = e.center
         return Step("tap", point=(round(x / w, 3), round(y / h, 3)))

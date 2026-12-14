@@ -6,12 +6,13 @@ earlier run saved (section 12). Everything the run learns goes into one JSON rep
 PR comment and the local HTML page are rendered from it.
 """
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,17 @@ from thennow import __version__, finder, media, regions
 from thennow.build import flutter, gradle, rn, xcode
 from thennow.device.android import Emulator, sdk_root
 from thennow.device.ios import Simulator
-from thennow.reach import Explorer, Found, Goal, Runner, Step, related_files, string_table, texts
+from thennow.reach import (
+    MAX_CALLS,
+    Explorer,
+    Found,
+    Goal,
+    Runner,
+    Step,
+    related_files,
+    string_table,
+    texts,
+)
 from thennow.report import Pick, PrClass, Report
 from thennow.workspace import Workspace
 
@@ -107,7 +118,8 @@ class Recorder:
 
     def __init__(self, home: Path, repo: Path, log: Callable[[str], None] = print,
                  llm: LLM | None = None, avd: str = "", setup: str = "",
-                 noise: bool = True, controls: int = CONTROLS) -> None:
+                 noise: bool = True, controls: int = CONTROLS,
+                 build_args: Sequence[str] = ()) -> None:
         self.home = home
         self.ws = Workspace(home, repo)
         self.log = log
@@ -116,7 +128,11 @@ class Recorder:
         self.setup = setup
         self.noise = noise                    # record base twice to find what moves alone
         self.controls = controls              # screens the PR should not touch, to replay
-        self.budget = [20]                    # model calls left; see reach.MAX_CALLS
+        self.build_args = list(build_args)    # more arguments for the build tool
+        # a build made with other arguments is another build: cache it apart
+        digest = hashlib.sha256("\0".join(self.build_args).encode()).hexdigest()
+        self.build_tag = f"-{digest[:8]}" if self.build_args else ""
+        self.budget = [MAX_CALLS]             # model calls left in this run
         self.code = self.ws.src               # the app's folder in the copy (subdir)
 
     @property
@@ -167,7 +183,7 @@ class Recorder:
             self._stitch(journey, folder)
         run.seconds["stitch"] = round(time.monotonic() - t, 1)
         run.seconds["total"] = round(time.monotonic() - started, 1)
-        run.model_calls = 20 - self.budget[0]
+        run.model_calls = MAX_CALLS - self.budget[0]
         self._save(run, folder)
         return run, folder
 
@@ -216,7 +232,8 @@ class Recorder:
             else:
                 root = rn.android_root(app) if report.framework == REACT_NATIVE else app
                 name = gradle.variant(root, gradle.app_module(root))
-            cached = self.ws.cached(commit, name)
+            slot = name + self.build_tag
+            cached = self.ws.cached(commit, slot)
             if cached is not None:
                 apk, meta = cached
                 self.log(f"{side}: cached build of {commit[:10]}")
@@ -225,15 +242,16 @@ class Recorder:
                 log = folder / f"build-{side}.log"
                 if report.framework == FLUTTER:
                     self.log(f"{side}: building the Flutter app (profile) at {commit[:10]}")
-                    built = flutter.build(app, sdk, log)
+                    built = flutter.build(app, sdk, log, self.build_args)
                 else:
                     if report.framework == REACT_NATIVE:
                         self.log(f"{side}: installing packages and bundling the JavaScript")
                         run.seconds[f"js_{side}"] = rn.prepare(app, folder / f"js-{side}.log")
                     self.log(f"{side}: building {name} at {commit[:10]}")
-                    built = gradle.build(root, gradle.app_module(root), name, sdk, log)
+                    built = gradle.build(root, gradle.app_module(root), name, sdk, log,
+                                         self.build_args)
                 meta = {"package": built.package, "variant": built.variant}
-                apk = self.ws.keep(commit, name, built.path, meta)
+                apk = self.ws.keep(commit, slot, built.path, meta)
                 run.seconds[f"build_{side}"] = built.seconds
             run.app, run.variant = meta["package"], meta["variant"]
             out.append(apk)
@@ -243,7 +261,7 @@ class Recorder:
                    folder: Path) -> tuple[Path, Path]:
         out = []
         for side, commit in (("base", run.base), ("head", run.head)):
-            cached = self.ws.cached(commit, "sim-debug", ".app")
+            cached = self.ws.cached(commit, "sim-debug" + self.build_tag, ".app")
             if cached is not None:
                 app, meta = cached
                 self.log(f"{side}: cached build of {commit[:10]}")
@@ -259,12 +277,13 @@ class Recorder:
                     seconds += rn.prepare_ios(root, js)
                 self.log(f"{side}: building for the simulator at {commit[:10]}")
                 if framework == FLUTTER:
-                    built = flutter.build_ios(root, log)
+                    built = flutter.build_ios(root, log, self.build_args)
                 else:
                     xroot = rn.ios_root(root) if framework == REACT_NATIVE else root
-                    built = xcode.build(xroot, self.ws.work / "derived", log)
+                    built = xcode.build(xroot, self.ws.work / "derived", log,
+                                        extra=self.build_args)
                 meta = {"package": built.bundle_id, "variant": f"{built.scheme} Debug"}
-                app = self.ws.keep(commit, "sim-debug", built.path, meta)
+                app = self.ws.keep(commit, "sim-debug" + self.build_tag, built.path, meta)
                 if framework == REACT_NATIVE:
                     # into the kept copy: a bundle left in Xcode's own output would be
                     # seen by the next build's scripts (a source map upload, say)
@@ -425,6 +444,11 @@ class Recorder:
                 return Found(steps, "saved")
             except DeviceError as err:
                 self.log(f"{journey.name}: saved path failed ({err})")
+        why = self.ws.needs_sign_in().get(run.app, {}).get(journey.name)
+        if why is not None:
+            self.log(f"{journey.name}: needs sign-in (found earlier)")
+            return Found(None, "remembered", f"{why} (found in an earlier run)",
+                         needs_sign_in=True)
         if run.platform == "ios":
             return Found(None, "", "finding a path on iOS needs taps, which wait for "
                          "journey-walker's iOS driver; save one with `thennow path`")
@@ -440,6 +464,8 @@ class Recorder:
             self.log(f"{journey.name}: reached in {len(found.steps)} steps, path saved")
         else:
             self.log(f"{journey.name}: not reached ({found.why})")
+            if found.needs_sign_in:
+                self.ws.note_sign_in(run.app, journey.name, found.why)
         return found
 
     @staticmethod

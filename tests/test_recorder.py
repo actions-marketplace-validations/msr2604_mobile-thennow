@@ -91,6 +91,17 @@ def test_labels_match_without_case_and_a_renamed_id_falls_back_to_the_label() ->
     assert matching(els, Step("tap", "Bookmarks", "tab")) is None
 
 
+def test_a_long_label_saved_cut_short_still_finds_its_element() -> None:
+    long = "<i>Rugrats: Search for Reptar</i> Rugrats: Search for Reptar 1998 video game Rugrats"
+    els = (Element(0, "V", desc=long, clickable=True, bounds=(0, 0, 10, 10)),)
+    obs = Observation(b"", els, "app", (1080, 2400))
+    step = Explorer._step("tap", 0, obs)
+    assert step is not None
+    assert len(step.label) == 80
+    assert matching(els, step) is els[0]
+    assert matching(els, Step("tap", "<i>Rugrats")) is None     # a short label must be whole
+
+
 def test_settle_waits_out_a_frozen_spinner() -> None:
     phone = FakePhone()
     looks = iter([True, True, True, False])
@@ -384,3 +395,30 @@ def test_an_unexpected_change_leads_the_comment() -> None:
     assert body.index("**Unexpected change:**") < body.index("**Home**") < body.index("**Saved**")
     assert "expected unchanged: Search (no visible change)" in body
     assert "<details>" not in body
+
+
+def test_a_screen_found_to_need_sign_in_costs_no_model_call_the_next_time(
+        tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    asked: list[object] = []
+
+    def answer(r: object) -> dict[str, object]:
+        asked.append(r)
+        return {"move": "give_up", "element": -1, "needs_sign_in": True,
+                "reason": "needs a wallet"}
+
+    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    rec._llm = FakeLLM(answer)
+    device = type("D", (), {"fresh": lambda self, app: None,
+                            "launch": lambda self, app: None})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    wallet = Journey("WalletDetails")
+    first = rec._path(run, wallet, device, runner(FakePhone()), {})
+    again = rec._path(run, wallet, device, runner(FakePhone()), {})
+    assert first.needs_sign_in
+    assert again.needs_sign_in
+    assert len(asked) == 1
+    assert "earlier run" in again.why
+    rec.ws.save_path("pkg", "WalletDetails", [])      # a saved path clears the note
+    assert rec.ws.needs_sign_in() == {"pkg": {}}

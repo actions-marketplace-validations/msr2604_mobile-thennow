@@ -31,6 +31,7 @@ class Workspace:
         self.src = self.work / "src"
         self.builds = home / "cache" / "builds" / self.key
         self.paths_file = home / "cache" / "paths" / f"{self.key}.json"
+        self.sign_in_file = home / "cache" / "paths" / f"{self.key}.sign-in.json"
 
     # ---- the copy ------------------------------------------------------------------
     def checkout(self, commit: str) -> Path:
@@ -80,20 +81,42 @@ class Workspace:
 
     # ---- saved paths (R12) ------------------------------------------------------------
     def saved_paths(self) -> dict[str, Any]:
-        if self.paths_file.exists():
-            data: dict[str, Any] = json.loads(self.paths_file.read_text(encoding="utf-8"))
-            return data
-        return {}
+        return _read(self.paths_file)
 
     def save_path(self, app: str, screen: str, steps: list[dict[str, Any]]) -> None:
         data = self.saved_paths()
         data.setdefault(app, {})[screen] = steps
-        self.paths_file.parent.mkdir(parents=True, exist_ok=True)
-        self.paths_file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                                   encoding="utf-8")
+        _write(self.paths_file, data)
+        self._drop(self.sign_in_file, app, screen)
 
     def forget_path(self, app: str, screen: str) -> None:
-        data = self.saved_paths()
+        self._drop(self.paths_file, app, screen)
+        self._drop(self.sign_in_file, app, screen)
+
+    # Screens the explorer found need an account, so a later run spends no model calls on
+    # them. A saved path, or `thennow path --forget`, clears the note.
+    def needs_sign_in(self) -> dict[str, dict[str, str]]:
+        return _read(self.sign_in_file)
+
+    def note_sign_in(self, app: str, screen: str, why: str) -> None:
+        data = self.needs_sign_in()
+        data.setdefault(app, {})[screen] = why
+        _write(self.sign_in_file, data)
+
+    @staticmethod
+    def _drop(file: Path, app: str, screen: str) -> None:
+        data = _read(file)
         if data.get(app, {}).pop(screen, None) is not None:
-            self.paths_file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                                       encoding="utf-8")
+            _write(file, data)
+
+
+def _read(file: Path) -> dict[str, Any]:
+    if file.exists():
+        data: dict[str, Any] = json.loads(file.read_text(encoding="utf-8"))
+        return data
+    return {}
+
+
+def _write(file: Path, data: dict[str, Any]) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")

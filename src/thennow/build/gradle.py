@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -107,8 +108,10 @@ def java_home() -> str:
     raise SetupError("no JDK 17 or newer was found: install one, or set JAVA_HOME")
 
 
-def build(root: Path, module: str, name: str, sdk: Path, log: Path) -> Apk:
-    """Run `gradlew <module>:assemble<Variant>` in `root` and return the APK."""
+def build(root: Path, module: str, name: str, sdk: Path, log: Path,
+          extra: Sequence[str] = ()) -> Apk:
+    """Run `gradlew <module>:assemble<Variant>` in `root` and return the APK. `extra`: more
+    arguments for Gradle, such as -Pname=value."""
     gradlew = root / "gradlew"
     if not gradlew.exists():
         raise SetupError("the project has no Gradle wrapper (gradlew)")
@@ -118,9 +121,9 @@ def build(root: Path, module: str, name: str, sdk: Path, log: Path) -> Apk:
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as out:
         try:
-            done = subprocess.run([str(gradlew), "--console=plain", task], cwd=root, env=env,
-                                  stdout=out, stderr=subprocess.STDOUT, timeout=BUILD_TIMEOUT,
-                                  check=False)
+            done = subprocess.run([str(gradlew), "--console=plain", task, *extra], cwd=root,
+                                  env=env, stdout=out, stderr=subprocess.STDOUT,
+                                  timeout=BUILD_TIMEOUT, check=False)
         except subprocess.TimeoutExpired:
             raise SetupError(f"{task} took longer than {BUILD_TIMEOUT // 60} min") from None
     if done.returncode:

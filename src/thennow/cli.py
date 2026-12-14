@@ -67,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--setup", default="", metavar="COMMAND",
                      help="the project's own command that prepares a fresh copy for "
                           "building, run in thennow's copy (for example scripts/setup ci)")
+    run.add_argument("--build-arg", action="append", default=[], metavar="ARG",
+                     help="one more argument for the build tool (flutter build, Gradle or "
+                          "xcodebuild); repeat for more. Give it as --build-arg=ARG, for "
+                          "example --build-arg=--dart-define=LICHESS_HOST=lichess.org")
     run.add_argument("--no-noise-check", action="store_true",
                      help="record the base build once, not twice (faster; a clock or a live "
                           "feed then counts as a change)")
@@ -148,7 +152,8 @@ def _run(args: argparse.Namespace) -> int:
         print("thennow: no pull request to post on: writing a local page "
               "(give --pr or --comment-on to post)")
     recorder = Recorder(finder.HOME, repo, avd=args.avd, setup=args.setup,
-                        noise=not args.no_noise_check, controls=args.controls)
+                        noise=not args.no_noise_check, controls=args.controls,
+                        build_args=args.build_arg)
     run, folder = recorder.record(base, head, args.platform or "", args.framework or "",
                                   args.subdir, args.pr, title)
     data = run.to_dict()
@@ -226,14 +231,17 @@ def _doctor() -> int:
 def _path(args: argparse.Namespace) -> int:
     ws = Workspace(finder.HOME, args.repo.resolve())
     saved = ws.saved_paths()
+    sign_in = ws.needs_sign_in()
     if not (args.app and args.screen):
-        if not saved:
+        if not saved and not sign_in:
             print("no saved paths for this repository")
-        for app, screens in saved.items():
+        for app in sorted(saved.keys() | sign_in.keys()):
             print(app)
-            for screen, steps in screens.items():
+            for screen, steps in saved.get(app, {}).items():
                 print(f"  {screen}: " + (" -> ".join(Step.from_dict(s).says() for s in steps)
                                           or "app start"))
+            for screen, why in sign_in.get(app, {}).items():
+                print(f"  {screen}: needs sign-in ({why})")
         return 0
     if args.forget:
         ws.forget_path(args.app, args.screen)
