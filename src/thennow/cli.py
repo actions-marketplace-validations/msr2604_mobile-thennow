@@ -86,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="then tap the element with this label (repeat for more steps)")
     path.add_argument("--steps", metavar="LIST",
                       help='steps in order, comma-separated: "tap:Next,open:app://saved,back"')
+    path.add_argument("--start", action="store_true",
+                      help="the screen is the one the app opens on: no steps")
     path.add_argument("--forget", action="store_true", help="remove the saved path")
 
     commands.add_parser("doctor", help="check the tools a run needs")
@@ -222,7 +224,8 @@ def _path(args: argparse.Namespace) -> int:
         for app, screens in saved.items():
             print(app)
             for screen, steps in screens.items():
-                print(f"  {screen}: " + " -> ".join(Step.from_dict(s).says() for s in steps))
+                print(f"  {screen}: " + (" -> ".join(Step.from_dict(s).says() for s in steps)
+                                          or "app start"))
         return 0
     if args.forget:
         ws.forget_path(args.app, args.screen)
@@ -242,10 +245,10 @@ def _path(args: argparse.Namespace) -> int:
             steps.append(Step(action))
         else:
             raise SetupError(f"not a step: {item!r} (tap:LABEL, open:URL, back or scroll)")
-    if not steps:
-        raise SetupError("give --steps, --open URL or --tap LABEL")
+    if not steps and not args.start:
+        raise SetupError("give --steps, --open URL, --tap LABEL or --start")
     ws.save_path(args.app, args.screen, [s.to_dict() for s in steps])
-    print(f"saved: {args.screen}: " + " -> ".join(s.says() for s in steps))
+    print(f"saved: {args.screen}: " + (" -> ".join(s.says() for s in steps) or "app start"))
     return 0
 
 

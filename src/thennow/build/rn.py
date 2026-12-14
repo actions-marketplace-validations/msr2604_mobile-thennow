@@ -1,10 +1,15 @@
-"""Preparing a React Native app for a Gradle build.
+"""Preparing a React Native app for a Gradle or xcodebuild build.
 
 A debug build of a React Native app loads its JavaScript from a Metro server on the
 developer's machine. thennow runs no Metro: it installs the project's packages, writes a
-production bundle (`--dev false`) into the Android assets, and builds the debug variant.
-With no Metro to reach, the app loads that bundle, and `__DEV__` is false, so no
-developer warnings cover the screen.
+production bundle (`--dev false`), and builds the debug variant. With no Metro to reach,
+the app loads that bundle, and `__DEV__` is false, so no developer warnings cover the
+screen.
+
+On Android the bundle goes into the assets before the Gradle build. On iOS the pods are
+installed first (again only when the lock files change), the Debug app is built for the
+simulator, and the bundle is written into the built app as `main.jsbundle`, the file a
+debug app falls back to when no Metro answers. The app is then signed again to run locally.
 
 All of this runs in thennow's own copy of the repository, never in the user's checkout.
 """
@@ -19,10 +24,11 @@ from mobile_screen_graph import SetupError
 
 INSTALL_TIMEOUT = 20 * 60
 BUNDLE_TIMEOUT = 15 * 60
-_ENTRIES = ("index.android.js", "index.js", "index.ts", "index.tsx")
+_ENTRIES = ("index.js", "index.ts", "index.tsx")
 _ASSETS = Path("android/app/src/main/assets")
 _LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb")
 _STAMP = "node_modules/.thennow-lock"
+_POD_STAMP = "ios/Pods/.thennow-lock"
 
 
 def android_root(root: Path) -> Path:
@@ -31,6 +37,14 @@ def android_root(root: Path) -> Path:
     if not (android / "gradlew").exists():
         raise SetupError("this React Native app has no android/gradlew")
     return android
+
+
+def ios_root(root: Path) -> Path:
+    """The Xcode side of a React Native app: its `ios` folder, with a Podfile."""
+    ios = root / "ios"
+    if not (ios / "Podfile").exists():
+        raise SetupError("this React Native app has no ios/Podfile")
+    return ios
 
 
 def install_command(root: Path) -> list[str]:
@@ -59,32 +73,66 @@ def lock_hash(root: Path) -> str:
     return digest.hexdigest()
 
 
-def entry(root: Path) -> str:
-    """The JavaScript entry file."""
-    for name in _ENTRIES:
+def entry(root: Path, platform: str = "android") -> str:
+    """The JavaScript entry file (`index.<platform>.js` when the app has one)."""
+    for name in (f"index.{platform}.js", *_ENTRIES):
         if (root / name).exists():
             return name
     raise SetupError("no JavaScript entry file was found (index.js or index.tsx)")
 
 
-def bundle_command(root: Path, assets: Path) -> list[str]:
-    return ["npx", "react-native", "bundle", "--platform", "android", "--dev", "false",
-            "--entry-file", entry(root),
-            "--bundle-output", str(root / _ASSETS / "index.android.bundle"),
+def bundle_command(root: Path, assets: Path, platform: str = "android",
+                   output: Path | None = None) -> list[str]:
+    out = output or root / _ASSETS / "index.android.bundle"
+    return ["npx", "react-native", "bundle", "--platform", platform, "--dev", "false",
+            "--entry-file", entry(root, platform), "--bundle-output", str(out),
             "--assets-dest", str(assets)]
 
 
-def prepare(root: Path, log: Path) -> float:
-    """Install packages and write the bundle. Returns the seconds it took."""
-    started = time.monotonic()
+def install(root: Path, log: Path) -> None:
+    """Install the project's packages, unless they were installed from this lock file."""
     stamp = lock_hash(root)
     if not (root / _STAMP).is_file() or (root / _STAMP).read_text() != stamp:
         _run(install_command(root), root, log, INSTALL_TIMEOUT, "installing packages")
         (root / _STAMP).write_text(stamp)
+
+
+def prepare(root: Path, log: Path) -> float:
+    """Install packages and write the Android bundle. Returns the seconds it took."""
+    started = time.monotonic()
+    install(root, log)
     (root / _ASSETS).mkdir(parents=True, exist_ok=True)
     res = root / "android/app/src/main/res"
     _run(bundle_command(root, res), root, log, BUNDLE_TIMEOUT, "bundling the JavaScript")
     return round(time.monotonic() - started, 1)
+
+
+def prepare_ios(root: Path, log: Path) -> float:
+    """Install packages and pods for an iOS build. Returns the seconds it took."""
+    started = time.monotonic()
+    install(root, log)
+    ios = ios_root(root)
+    stamp = hashlib.sha256(lock_hash(root).encode() + _read(ios / "Podfile.lock")
+                           + _read(ios / "Podfile")).hexdigest()
+    if not (root / _POD_STAMP).is_file() or (root / _POD_STAMP).read_text() != stamp:
+        _run(["pod", "install"], ios, log, INSTALL_TIMEOUT, "installing the pods")
+        (root / _POD_STAMP).write_text(stamp)
+    return round(time.monotonic() - started, 1)
+
+
+def bundle_ios(root: Path, app: Path, log: Path) -> float:
+    """Write the production bundle and its images into the built `app`, then sign it
+    again to run locally, keeping its entitlements. Returns the seconds it took."""
+    started = time.monotonic()
+    cmd = bundle_command(root, app, "ios", app / "main.jsbundle")
+    _run(cmd, root, log, BUNDLE_TIMEOUT, "bundling the JavaScript")
+    _run(["codesign", "--force", "--sign", "-", "--preserve-metadata=entitlements",
+          str(app)], root, log, 300, "signing the app")
+    return round(time.monotonic() - started, 1)
+
+
+def _read(path: Path) -> bytes:
+    return path.read_bytes() if path.is_file() else b""
 
 
 def _run(cmd: list[str], cwd: Path, log: Path, timeout: int, what: str) -> None:

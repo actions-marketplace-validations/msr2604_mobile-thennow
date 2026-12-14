@@ -7,7 +7,7 @@ base build and the PR build, and posts both side by side on the PR. It runs on y
 machine with a headless emulator or simulator.
 
 **Status:** Phases 1, 3 and 4 in progress, Phase 2 done on Android (React Native and
-Flutter). The screen finder works without a device. The recorder builds both versions
+Flutter), React Native on iOS too. The screen finder works without a device. The recorder builds both versions
 (Gradle, or xcodebuild for the simulator) and records on a headless emulator or simulator.
 React Native apps are built with a bundled production JavaScript bundle, so no Metro server
 is needed. Flutter apps are built as profile APKs with the Flutter version the project pins.
@@ -20,6 +20,7 @@ make setup
 .venv/bin/thennow run --pr 123              # record them and post one PR comment
 .venv/bin/thennow run --diff main..my-branch --no-post   # local page instead
 .venv/bin/thennow path --repo . --app ID --screen NAME --steps "tap:Next,open:app://x"
+.venv/bin/thennow path --repo . --app ID --screen NAME --start   # the screen the app opens on
 .venv/bin/thennow clean                     # drop old runs from ~/.thennow
 ```
 

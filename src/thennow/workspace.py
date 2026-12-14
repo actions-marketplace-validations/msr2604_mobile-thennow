@@ -40,6 +40,11 @@ class Workspace:
             self.work.mkdir(parents=True, exist_ok=True)
             gitio.run("git", "clone", "--quiet", "--shared", "--no-checkout", str(self.repo),
                       str(self.src), cwd=self.work)
+        if not gitio.has_commit(self.src, f"{commit}^{{commit}}"):
+            # A copy of a shallow repository is a plain clone, not one that borrows the
+            # repository's objects, so commits made since it was copied must be fetched.
+            gitio.run("git", "fetch", "--quiet", "--update-shallow", "origin",
+                      "+refs/heads/*:refs/remotes/origin/*", "HEAD", cwd=self.src)
         gitio.run("git", "checkout", "--quiet", "--force", "--detach", commit, cwd=self.src)
         gitio.run("git", "clean", "-fdq", cwd=self.src)
         return self.src
