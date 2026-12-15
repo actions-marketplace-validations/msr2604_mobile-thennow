@@ -194,6 +194,16 @@ Status (2026-12-14): 1 to 4 built, and the first half of 5 (`prepare` and `watch
 base ahead; recording the base ahead is left). A run holds a lock on thennow's copy of the
 repository, so a watch build and a run never check out over each other.
 
+Reach and alarm fixes from the V3 evals (2026-12-14), for every app:
+- Each screen knows which screens open it. The search starts on one of them when a path
+  to it is saved, and the screen that opens the most of the others is searched first.
+- The model budget is shared over the screens left to search. A saved path that failed in
+  this run, or in the last one, counts as a search.
+- A saved path that fails is not used again in that run. One that fails in 2 runs in a row
+  is forgotten, so paths that tap live content (an event, a dated card) heal themselves.
+- A control is judged only on its own screen, the last screenshot. The screens on the way
+  to it (often the launch screen, which the PR may change) are kept but not judged.
+
 ## V4: Team memory
 
 - Shared cache of saved paths and noise masks, in storage the team owns

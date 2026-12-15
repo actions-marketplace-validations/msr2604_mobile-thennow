@@ -39,7 +39,7 @@ from thennow.reach import (
     texts,
 )
 from thennow.report import Pick, PrClass, Report
-from thennow.workspace import Workspace
+from thennow.workspace import STALE_RUNS, Workspace
 
 SCHEMA = 1
 STATUS_BAR = {"android": 0.035, "ios": 0.065}   # its share of the screen's height
@@ -80,6 +80,7 @@ class Journey:
     masked: dict[str, float] = field(default_factory=dict)   # step: share left out as noise
     files: dict[str, str] = field(default_factory=dict)
     openers: list[str] = field(default_factory=list)   # screens whose code opens it
+    on_the_way: list[int] = field(default_factory=list)   # control: earlier steps that differ
 
 
 @dataclass(slots=True)
@@ -137,6 +138,7 @@ class Recorder:
         digest = hashlib.sha256("\0".join(self.build_args).encode()).hexdigest()
         self.build_tag = f"-{digest[:8]}" if self.build_args else ""
         self.budget = [MAX_CALLS]             # model calls left in this run
+        self.broken: set[str] = set()         # screens whose saved path failed in this run
         self.code = self.ws.src               # the app's folder in the copy (subdir)
 
     @property
@@ -223,9 +225,11 @@ class Recorder:
             return []
         named = {p.name for p in report.picks + report.others} | {j.name for j in run.journeys}
         saved = self.ws.saved_paths().get(run.app, {})
-        free = sorted((len(steps), name) for name, steps in saved.items() if name not in named)
+        shaky = self.ws.stale().get(run.app, {})     # replays that failed lately
+        free = sorted((name in shaky, len(steps), name) for name, steps in saved.items()
+                      if name not in named)
         why = "the finder says this change does not reach it"
-        chosen = [Journey(name, CONTROL, why, how="saved") for _, name in free[:self.controls]]
+        chosen = [Journey(name, CONTROL, why, how="saved") for _, _, name in free[:self.controls]]
         if chosen:
             self.log(f"controls: {', '.join(j.name for j in chosen)}")
         return chosen
@@ -355,6 +359,7 @@ class Recorder:
         device.uninstall(run.app)
         device.install(base_apk)
         runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
+        self.broken = set()
         todo = openers_first(todo)
         for n, journey in enumerate(todo):
             found = self._path(run, journey, device, runner, strings, folder, "base",
@@ -394,8 +399,14 @@ class Recorder:
             journey.files["after_raw"] = str(video)
             if journey.status == NEW:
                 continue
+            if failed and journey.kind == CONTROL:
+                # the way to it goes through other screens, which the change may touch;
+                # a control is judged on its own screen only, which head did not get to
+                journey.status = NOT_COMPARED
+                journey.detail = f"head did not get to it: {failed}"
+                continue
             if failed:
-                journey.status = UNEXPECTED if journey.kind == CONTROL else CHANGED
+                journey.status = CHANGED
                 journey.detail = f"a step that worked on base failed on head: {failed}"
                 continue
             after[journey.name] = taken
@@ -426,7 +437,8 @@ class Recorder:
         for journey in todo:
             if journey.name in after:
                 self._compare(journey, shots.get(journey.name, []), after[journey.name], top,
-                              pairs.get(journey.name), folder / _slug(journey.name))
+                              pairs.get(journey.name), folder / _slug(journey.name),
+                              own_only=journey.kind == CONTROL)
         # a change must show again: base and head once more each, for the steps that differ;
         # what differs between recordings of the same build (an engine's pick, an ad) is left out
         suspects = [j for j in todo if j.name in after and j.differ]
@@ -438,7 +450,7 @@ class Recorder:
                 pairs[name] = [*pairs.get(name, []), (shots[name], base3), (after[name], head2)]
                 _clear(journey)
                 self._compare(journey, shots[name], after[name], top, pairs[name],
-                              folder / _slug(name))
+                              folder / _slug(name), own_only=journey.kind == CONTROL)
         for journey in todo:
             if journey.kind == CONTROL and journey.status == CHANGED:
                 journey.status = UNEXPECTED
@@ -465,7 +477,10 @@ class Recorder:
         """Explorer moves for the next screen: the budget split over the screens still to
         look for, so the first hard one cannot use it all."""
         saved = self.ws.saved_paths().get(run.app, {})
-        searches = sum(1 for j in left if j.how != "launch" and j.name not in saved) or 1
+        shaky = self.ws.stale().get(run.app, {})
+        # a saved path that failed (in this run or lately) will likely need a search too
+        searches = sum(1 for j in left if j.how != "launch" and (
+            j.name not in saved or j.name in self.broken or j.name in shaky)) or 1
         return max(MIN_STEPS, min(MAX_STEPS, self.budget[0] // searches))
 
     def _path(self, run: Run, journey: Journey, device: "Device", runner: Runner,
@@ -479,17 +494,13 @@ class Recorder:
             device.launch(run.app)
 
         known = self.ws.saved_paths().get(run.app, {})
-        saved = known.get(journey.name)
-        if saved is not None:
-            steps = [Step.from_dict(s) for s in saved]
-            try:
-                launch()
-                for step in steps:
-                    runner.run(step)
+        if journey.name in known:
+            steps = [Step.from_dict(s) for s in known[journey.name]]
+            failed = self._replay(run, journey.name, steps, launch, runner)
+            if not failed:
                 self.log(f"{journey.name}: saved path")
                 return Found(steps, "saved")
-            except DeviceError as err:
-                self.log(f"{journey.name}: saved path failed ({err})")
+            self.log(f"{journey.name}: saved path failed ({failed})")
         why = self.ws.needs_sign_in().get(run.app, {}).get(journey.name)
         if why is not None:
             self.log(f"{journey.name}: needs sign-in (found earlier)")
@@ -503,27 +514,31 @@ class Recorder:
         goal = Goal(journey.name, journey.kind, journey.file,
                     texts(self.code, files + related_files(self.code, journey.name, exts),
                           strings), journey.chain, journey.openers)
-        # start on the nearest screen that opens it, when a path to one is saved
-        near = sorted((len(known[o]), o) for o in journey.openers if o in known)
+        # start on the nearest screen that opens it whose saved path still works
         lead: list[Step] = []
 
         def start() -> None:
             nonlocal lead
+            lead, goal.start = [], ""
+            paths = self.ws.saved_paths().get(run.app, {})   # one found just now counts
+            near = sorted((len(paths[o]), o) for o in journey.openers
+                          if o in paths and o not in self.broken)
+            for _, opener in near:
+                way = [Step.from_dict(s) for s in paths[opener]]
+                failed = self._replay(run, opener, way, launch, runner)
+                if not failed:
+                    lead, goal.start = way, opener
+                    return
+                self.log(f"{journey.name}: could not start on {opener} ({failed})")
             launch()
-            if not near:
-                return
-            lead = [Step.from_dict(s) for s in known[near[0][1]]]
-            try:
-                for step in lead:
-                    runner.run(step)
-                goal.start = near[0][1]
-            except DeviceError as err:
-                self.log(f"{journey.name}: could not start on {near[0][1]} ({err})")
-                lead = []
-                launch()
 
+        if self.budget[0] <= 0:      # nothing to search with: skip the launches too
+            self.log(f"{journey.name}: not reached (the run's model budget is used up)")
+            return Found(None, "explorer", "the run's model budget is used up")
+        usable = [o for o in journey.openers if o in known and o not in self.broken]
         self.log(f"{journey.name}: exploring"
-                 + (f" from {near[0][1]}" if near else "") + f", up to {moves} moves")
+                 + (f", may start on {', '.join(usable)}" if usable else "")
+                 + f", up to {moves} moves")
         found = Explorer(self.llm, runner, self.budget).find(goal, start, moves)
         if found.steps is not None:
             found.steps = lead + found.steps
@@ -536,12 +551,32 @@ class Recorder:
                                        "tried": found.tried}, indent=1))
         if found.steps is not None:
             self.ws.save_path(run.app, journey.name, [s.to_dict() for s in found.steps])
+            self.broken.discard(journey.name)
             self.log(f"{journey.name}: reached in {len(found.steps)} steps, path saved")
         else:
             self.log(f"{journey.name}: not reached ({found.why})")
             if found.needs_sign_in:
                 self.ws.note_sign_in(run.app, journey.name, found.why)
         return found
+
+    def _replay(self, run: Run, screen: str, steps: list[Step], launch: Callable[[], None],
+                runner: Runner) -> str:
+        """Replay a saved path from a fresh launch; what failed, or "" when it worked. A
+        path that fails is not used again in this run (as a start for another search, or
+        counted on in the budget), and the failure counts toward forgetting it."""
+        launch()
+        try:
+            for step in steps:
+                runner.run(step)
+        except DeviceError as err:
+            if screen not in self.broken:
+                self.broken.add(screen)
+                if self.ws.path_failed(run.app, screen) >= STALE_RUNS:
+                    self.log(f"{screen}: saved path forgotten (it failed in {STALE_RUNS} runs)")
+            return str(err)
+        self.broken.discard(screen)
+        self.ws.path_worked(run.app, screen)
+        return ""
 
     @staticmethod
     def _take(device: "Device", runner: Runner, app: str, steps: list[Step],
@@ -580,12 +615,15 @@ class Recorder:
     def _compare(journey: Journey, before: list[tuple[bytes, bool]],
                  after: list[tuple[bytes, bool]], skip_top: float = 0.0,
                  noise: list[tuple[Shots, Shots]] | None = None,
-                 here: Path | None = None) -> None:
+                 here: Path | None = None, own_only: bool = False) -> None:
         """Compare the screenshots step by step, as boxes around what differs. A step whose
         screen never stopped moving on either build (an animation that loops) is left out:
         pixels cannot judge it. `noise`: pairs of recordings of the same build; the blocks
         that differ within any pair are left out, and a step where most of the screen
-        changes by itself is left out too. `here`: where to draw the boxes."""
+        changes by itself is left out too. `here`: where to draw the boxes. `own_only`: judge
+        the last screenshot only, the screen the journey goes to; the ones before it show
+        the screens on the way (often the launch screen), which the change may touch. A
+        control screen is judged this way: what differs on the way is kept, not judged."""
         if not before or len(before) != len(after):
             journey.status = NOT_COMPARED
             journey.detail = "the two runs took different numbers of screenshots"
@@ -610,7 +648,7 @@ class Recorder:
                 if found:
                     journey.differ.append(n)
                     journey.boxes[str(n)] = [list(box) for box in found]
-                    if here is not None:
+                    if here is not None and not (own_only and n < len(pairs) - 1):
                         here.mkdir(parents=True, exist_ok=True)
                         drawn = regions.draw(b, found, here / f"changes-{n}.png")
                         journey.files["changes"] = str(drawn)
@@ -619,6 +657,9 @@ class Recorder:
             return
         journey.shots = len(pairs)
         last = len(pairs) - 1
+        if own_only:
+            journey.on_the_way = [n for n in journey.differ if n < last]
+            journey.differ = [n for n in journey.differ if n == last]
         if journey.differ:
             journey.status = CHANGED
         elif last in journey.moving:
@@ -630,6 +671,10 @@ class Recorder:
                               "of the same build, so its pictures cannot be compared")
         else:
             journey.status = SAME
+            if journey.on_the_way:
+                steps = ", ".join(str(n) for n in journey.on_the_way)
+                journey.detail = (f"screens on the way to it differ (step {steps}); "
+                                  "only the screen itself is judged")
 
     @staticmethod
     def _stitch(journey: Journey, folder: Path) -> None:
@@ -659,14 +704,17 @@ Device = Emulator | Simulator
 
 
 def openers_first(journeys: list[Journey]) -> list[Journey]:
-    """A screen that opens another goes first: once reached, the other starts from it."""
-    opening = {name for j in journeys for name in j.openers}
-    return sorted(journeys, key=lambda j: j.name not in opening)
+    """The screen that opens the most of the others goes first: once it is reached, they
+    start from it. Counting, not just "opens one", also orders screens that open each
+    other (a hub and its tabs): the hub, which opens all of them, is searched first."""
+    opens = {j.name: sum(1 for o in journeys if o is not j and j.name in o.openers)
+             for j in journeys}
+    return sorted(journeys, key=lambda j: -opens[j.name])
 
 
 def _clear(journey: Journey) -> None:
     """Forget a comparison, to make it again."""
-    journey.differ, journey.moving, journey.noisy = [], [], []
+    journey.differ, journey.moving, journey.noisy, journey.on_the_way = [], [], [], []
     journey.boxes, journey.masked = {}, {}
     journey.files.pop("changes", None)
 

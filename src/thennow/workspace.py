@@ -20,6 +20,8 @@ from mobile_screen_graph import SetupError
 
 from thennow import gitio
 
+STALE_RUNS = 2       # runs in a row a saved path may fail before it is forgotten
+
 
 def key(repo: Path) -> str:
     """A short name for a repository: its folder name and a hash of its path."""
@@ -37,6 +39,7 @@ class Workspace:
         self.builds = home / "cache" / "builds" / self.key
         self.paths_file = home / "cache" / "paths" / f"{self.key}.json"
         self.sign_in_file = home / "cache" / "paths" / f"{self.key}.sign-in.json"
+        self.stale_file = home / "cache" / "paths" / f"{self.key}.stale.json"
 
     # ---- the copy ------------------------------------------------------------------
     @contextmanager
@@ -109,10 +112,33 @@ class Workspace:
         data.setdefault(app, {})[screen] = steps
         _write(self.paths_file, data)
         self._drop(self.sign_in_file, app, screen)
+        self._drop(self.stale_file, app, screen)
 
     def forget_path(self, app: str, screen: str) -> None:
         self._drop(self.paths_file, app, screen)
         self._drop(self.sign_in_file, app, screen)
+        self._drop(self.stale_file, app, screen)
+
+    # A saved path can go stale: it taps what the app showed that day (a live event, a
+    # dated card), which is gone later. Each failed replay is counted; a path that fails
+    # in STALE_RUNS runs in a row is forgotten, and one replay that works clears the count,
+    # so a slow network on one day does not lose a good path.
+    def stale(self) -> dict[str, dict[str, int]]:
+        return _read(self.stale_file)
+
+    def path_failed(self, app: str, screen: str) -> int:
+        """Count a failed replay; forget the path once it has failed STALE_RUNS times."""
+        data = self.stale()
+        count = int(data.setdefault(app, {}).get(screen, 0)) + 1
+        if count >= STALE_RUNS:
+            self.forget_path(app, screen)
+            return count
+        data[app][screen] = count
+        _write(self.stale_file, data)
+        return count
+
+    def path_worked(self, app: str, screen: str) -> None:
+        self._drop(self.stale_file, app, screen)
 
     # Screens the explorer found need an account, so a later run spends no model calls on
     # them. A saved path, or `thennow path --forget`, clears the note.

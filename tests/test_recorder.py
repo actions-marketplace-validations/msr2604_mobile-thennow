@@ -13,12 +13,13 @@ from journey_core.errors import ConfigError, DeviceError
 from journey_core.screen import Element, Observation
 from journey_core.testing import FakeLLM
 
-from thennow import media, publish
+from thennow import media, publish, regions
 from thennow.build import xcode
 from thennow.device import ios
 from thennow.reach import MAX_STEPS, MIN_STEPS, Explorer, Goal, Runner, Step, matching, texts
 from thennow.report import Pick, PrClass, Report
 from thennow.run import (
+    CHANGED,
     CONTROL,
     NEEDS_SIGN_IN,
     NOT_COMPARED,
@@ -27,7 +28,7 @@ from thennow.run import (
     Recorder,
     openers_first,
 )
-from thennow.workspace import Workspace
+from thennow.workspace import STALE_RUNS, Workspace
 
 
 class FakePhone:
@@ -487,3 +488,126 @@ def test_a_screen_that_opens_another_is_searched_first() -> None:
     order = openers_first([Journey("Detail", openers=["List"]), Journey("Other"),
                            Journey("List", openers=["Home"])])
     assert [j.name for j in order] == ["List", "Detail", "Other"]
+
+
+def test_screens_that_open_each_other_start_with_the_one_that_opens_the_most() -> None:
+    # a hub and its tabs: every screen opens another, so "opens one" orders nothing
+    order = openers_first([
+        Journey("Results", openers=["Game", "Team", "Round"]),
+        Journey("Team", openers=["Results", "Standings", "Round"]),
+        Journey("Standings", openers=["Round"]),
+        Journey("Game", openers=["Results", "Round"]),
+        Journey("Round", openers=["Calendar", "List"])])
+    assert order[0].name == "Round"                       # it opens all four others
+    assert [j.name for j in order[1:3]] == ["Results", "Team"]   # each opens two
+
+
+def fake_regions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Any two different screenshots differ in one box; no ffmpeg needed."""
+    monkeypatch.setattr(regions, "grid", lambda a, b: (a, b))
+    monkeypatch.setattr(regions, "boxes", lambda g, top=0.0, ignore=(): [(0, 0, 10, 10)])
+    monkeypatch.setattr(regions, "draw", lambda png, found, dest: dest)
+
+
+def test_a_control_is_judged_on_its_own_screen_not_the_screens_on_the_way(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake_regions(monkeypatch, tmp_path)
+    before = [(b"home", True), (b"saved", True)]
+    on_the_way = [(b"home, new title", True), (b"saved", True)]   # the launch screen changed
+    control = Journey("Saved", CONTROL)
+    Recorder._compare(control, before, on_the_way, here=tmp_path, own_only=True)
+    assert control.status == SAME
+    assert control.differ == []
+    assert control.on_the_way == [0]
+    assert "changes" not in control.files                 # no "what changed" picture
+    assert "on the way" in control.detail
+    target = Journey("Home")                              # a screen the PR changes: every step
+    Recorder._compare(target, before, on_the_way, here=tmp_path)
+    assert target.status == CHANGED
+    assert target.differ == [0]
+    itself = Journey("Saved", CONTROL)                    # the control screen itself changed
+    Recorder._compare(itself, before, [(b"home", True), (b"saved, moved", True)],
+                      here=tmp_path, own_only=True)
+    assert itself.status == CHANGED
+    assert itself.differ == [1]
+
+
+def test_a_saved_path_is_forgotten_after_failing_in_two_runs_in_a_row(tmp_path: Path) -> None:
+    ws = Workspace(tmp_path / "home", tmp_path)
+    ws.save_path("pkg", "Round", [{"action": "tap", "label": "Round 3, 2 hours ago"}])
+    assert ws.path_failed("pkg", "Round") == 1
+    assert "Round" in ws.saved_paths()["pkg"]             # one bad day keeps it
+    ws.path_worked("pkg", "Round")                        # a replay that works clears the count
+    assert ws.path_failed("pkg", "Round") == 1
+    assert ws.path_failed("pkg", "Round") == STALE_RUNS
+    assert "Round" not in ws.saved_paths()["pkg"]         # stale: forgotten
+    assert ws.stale().get("pkg", {}) == {}
+    ws.save_path("pkg", "Round", [])                      # found again: a fresh start
+    assert "Round" not in ws.stale().get("pkg", {})
+
+
+def test_a_stale_opener_is_skipped_for_the_next_one_and_not_tried_again(tmp_path: Path) -> None:
+    phone = FakePhone()
+    logs: list[str] = []
+    rec = Recorder(tmp_path / "home", tmp_path, log=logs.append)
+    rec.ws.save_path("pkg", "Gone", [Step("tap", "Live event, 2 hours ago").to_dict()])
+    rec.ws.save_path("pkg", "SavedScreen", [Step("tap", "Saved").to_dict(),
+                                            Step("back").to_dict(), Step("tap", "Saved").to_dict()])
+    rec._llm = FakeLLM(lambda _r: {"move": "done", "element": -1, "needs_sign_in": False,
+                                   "reason": "here"})
+    launches: list[str] = []
+    device = type("D", (), {"fresh": lambda self, app: setattr(phone, "screen", "home"),
+                            "launch": lambda self, app: launches.append(app)})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    first = Journey("A", openers=["Gone", "SavedScreen"])  # Gone is nearer, but stale
+    found = rec._path(run, first, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    assert found.steps is not None
+    assert found.steps[0] == Step("tap", "Saved")
+    assert rec.broken == {"Gone"}
+    assert rec.ws.stale()["pkg"] == {"Gone": 1}
+    assert any("could not start on Gone" in line for line in logs)
+    logs.clear()
+    second = Journey("B", openers=["Gone", "SavedScreen"])
+    rec._path(run, second, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    assert not any("Gone" in line for line in logs)       # not tried again in this run
+    assert rec.ws.stale()["pkg"] == {"Gone": 1}           # counted once per run
+
+
+def test_a_saved_path_that_failed_counts_as_a_search_in_the_budget(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    for name in ("Fresh", "Broken", "Shaky"):
+        rec.ws.save_path("pkg", name, [])
+    rec.broken.add("Broken")                              # failed in this run
+    rec.ws.path_failed("pkg", "Shaky")                    # failed in the last run
+    rec.budget[0] = 24
+    run = type("R", (), {"app": "pkg"})()
+    left = [Journey("Fresh"), Journey("Broken"), Journey("Shaky"), Journey("New")]
+    assert rec._share(run, left) == 8                     # 24 over 3: all but Fresh may search
+
+
+def test_controls_prefer_saved_paths_that_have_not_failed_lately(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    rec.ws.save_path("pkg", "Short", [])
+    rec.ws.save_path("pkg", "Long", [{"action": "tap", "label": "A"}])
+    rec.ws.save_path("pkg", "Longer", [{"action": "tap", "label": "A"},
+                                       {"action": "tap", "label": "B"}])
+    rec.ws.path_failed("pkg", "Short")
+    report = Report("a", "b", "android", "x", PrClass.DIRECT)
+    run = type("R", (), {"notes": [], "app": "pkg", "journeys": []})()
+    assert [j.name for j in rec._controls(report, run)] == ["Long", "Longer"]
+
+
+def test_no_launches_are_spent_once_the_model_budget_is_gone(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    rec.ws.save_path("pkg", "Opener", [])
+    rec.budget[0] = 0
+    launches: list[str] = []
+    device = type("D", (), {"fresh": lambda self, app: None,
+                            "launch": lambda self, app: launches.append(app)})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    found = rec._path(run, Journey("X", openers=["Opener"]), device, runner(FakePhone()), {})
+    assert found.steps is None
+    assert "budget" in found.why
+    assert launches == []
