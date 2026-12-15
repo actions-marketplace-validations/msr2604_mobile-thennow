@@ -93,6 +93,9 @@ def install(root: Path, log: Path) -> None:
     """Install the project's packages, unless they were installed from this lock file."""
     stamp = lock_hash(root)
     if not (root / _STAMP).is_file() or (root / _STAMP).read_text() != stamp:
+        # `pod install` may write into the packages (a framework a Podfile unpacks there):
+        # with new packages it has to run again, whatever the pods' own lock file says
+        (root / _POD_STAMP).unlink(missing_ok=True)
         _run(install_command(root), root, log, INSTALL_TIMEOUT, "installing packages")
         (root / _STAMP).write_text(stamp)
 

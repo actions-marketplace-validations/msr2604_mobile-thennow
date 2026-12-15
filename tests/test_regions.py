@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from thennow import regions
+from thennow import regions, verdict
 from thennow.reach import Found
 from thennow.run import CHANGED, NOT_COMPARED, SAME, Journey, Recorder
 
@@ -68,26 +68,28 @@ def test_the_noise_mask_hides_what_moves_by_itself() -> None:
     assert regions.boxes(regions.grid(base, head), ignore=ignore) == [(32, 288, 208, 368)]
 
 
-def test_compare_draws_boxes_and_uses_the_noise_recording(tmp_path: Path) -> None:
+def test_compare_keeps_plain_pictures_and_uses_the_noise_recording(tmp_path: Path) -> None:
     feed_a, feed_b = (0, 400, W, 600, GREY), (0, 400, W, 600, BLUE)
     before, again = [(png(BUTTON, feed_a), True)], [(png(BUTTON, feed_b), True)]
     journey = Journey("Home")
-    Recorder._compare(journey, before, [(png(BUTTON, feed_b), True)], 0.0, [(before, again)],
+    verdict.compare(journey, before, [(png(BUTTON, feed_b), True)], 0.0, [(before, again)],
                       tmp_path)
     assert journey.status == SAME
     journey = Journey("Home")
     after = [(png((40, 300, 200, 360, RED), feed_b), True)]
-    Recorder._compare(journey, before, after, 0.0, [(before, again)], tmp_path)
+    verdict.compare(journey, before, after, 0.0, [(before, again)], tmp_path)
     assert journey.status == CHANGED
     assert journey.boxes == {"0": [[32, 288, 208, 368]]}
-    assert Path(journey.files["changes"]).exists()
+    for key in ("shot_before", "shot_after"):
+        assert Path(journey.files[key]).exists()
+    assert Path(journey.files["shot_after"]).read_bytes() == after[0][0]   # plain, no frames
 
 
 def test_a_screen_that_changes_by_itself_is_not_compared(tmp_path: Path) -> None:
     before = [(png((0, 0, W, H, GREY)), True)]
     again = [(png((0, 0, W, H, BLUE)), True)]
     journey = Journey("Feed")
-    Recorder._compare(journey, before, [(png((0, 0, W, H, RED)), True)], 0.0,
+    verdict.compare(journey, before, [(png((0, 0, W, H, RED)), True)], 0.0,
                       [(before, again)], tmp_path)
     assert journey.status == NOT_COMPARED
     assert journey.noisy == [0]
@@ -107,7 +109,7 @@ def _run_with(tmp_path: Path, pictures: list[bytes]) -> tuple[Journey, list[str]
     order: list[str] = []
 
     class Device:
-        installed, phone = "", None
+        installed, phone, status_bar = "", None, 0.035
 
         def uninstall(self, _app: str) -> None: ...
 
@@ -123,6 +125,7 @@ def _run_with(tmp_path: Path, pictures: list[bytes]) -> tuple[Journey, list[str]
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     rec._take = take                                              # type: ignore[method-assign]
     rec._path = lambda *_a: Found([], "launch")                   # type: ignore[method-assign]
+    rec._boot = lambda *_a: 0.0                                   # type: ignore[method-assign]
     run = type("R", (), {"journeys": [Journey("Home", how="launch")], "platform": "android",
                          "framework": "x", "app": "pkg"})()
     rec._both(run, device, Path("base.apk"), Path("head.apk"), tmp_path)  # type: ignore[arg-type]

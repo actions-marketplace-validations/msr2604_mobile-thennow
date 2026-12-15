@@ -5,21 +5,18 @@ the machine has, so it never shares a device with another tool. It holds the sam
 lock as journey-walker (~/.journey/devices/<udid>.lock). Booted with simctl only, the
 simulator has no window: it is headless.
 
-Taps need journey-walker's iOS driver (`IOSDevice`, a UI-test runner on the simulator).
-When the installed journey-walker has it, `phone` is that driver; without it, `phone` can
-look (screenshots) but not touch, and a journey on iOS is only the app's first screen.
-(Deep links need a tap too: iOS asks "Open in …?" first.)
+simctl can install, open, look and record, but has no tap: only a UI test may touch an app.
+journey-walker's `IOSDevice` is that: a small UI test that runs beside the app and does what
+it is told, built once with Xcode into ~/.cache/journey-walker. No real iPhone is needed.
 """
 
 import contextlib
 import fcntl
-import importlib
 import json
 import plistlib
 import re
 import shutil
 import signal
-import struct
 import subprocess
 import tempfile
 import time
@@ -27,12 +24,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any
 
-from journey_core.errors import DeviceError
-from journey_core.screen import Observation
+from journey_core.errors import ConfigError, DeviceError
+from journey_walker.device.ios import IOSDevice
 from mobile_screen_graph import SetupError
 
 NAME = "thennow"
 BOOT_SECONDS = 240
+DRIVER_AFTER_BOOT = 30.0     # seconds from boot until the driver's runner can start
 CLAIMS = Path.home() / ".journey" / "devices"
 _PHONE = re.compile(r"^iPhone \d+( Pro)?$")
 
@@ -71,14 +69,17 @@ def newest() -> tuple[str, str]:
 
 
 class Simulator:
+    status_bar = 0.065
+
     def __init__(self, name: str = NAME, sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.name = name or NAME
         self.udid = ""
         self.started = False
+        self._booted_at = 0.0
         self._claim: IO[str] | None = None
         self._apps: dict[str, Path] = {}
-        self._driver: Any = None
+        self._driver: IOSDevice | None = None
         self.bundle = ""
         self._recording: subprocess.Popen[bytes] | None = None
         self._video: Path | None = None
@@ -99,6 +100,7 @@ class Simulator:
             simctl("boot", self.udid, timeout=BOOT_SECONDS)
             self.started = True
         simctl("bootstatus", self.udid, "-b", timeout=BOOT_SECONDS)
+        self._booted_at = self._clock()
 
     def _take(self) -> None:
         CLAIMS.mkdir(parents=True, exist_ok=True)
@@ -179,18 +181,22 @@ class Simulator:
             return path.read_bytes()
 
     @property
-    def phone(self) -> Any:
-        """journey-walker's driver when it is installed, else a phone that only looks."""
+    def phone(self) -> IOSDevice:
+        """journey-walker's driver, started when first asked for."""
         if self._driver is not None:
             return self._driver
-        driver = driver_class()
-        if driver is None or not self.bundle:
-            return LookOnly(self)
+        if not self.bundle:
+            raise DeviceError("no app is installed yet, so there is nothing to drive")
         if self._claim is not None:            # the driver takes the same lock itself
             self._claim.close()
             self._claim = None
-        self._driver = driver(self.bundle, serial=self.udid)
-        self._driver.claim()
+        if self.started:                       # the runner dies on a phone that just booted
+            self._sleep(max(0.0, self._booted_at + DRIVER_AFTER_BOOT - self._clock()))
+        self._driver = IOSDevice(self.bundle, serial=self.udid)
+        try:
+            self._driver.claim()
+        except (ConfigError, DeviceError) as err:
+            raise SetupError(f"the iOS driver did not start: {err}") from err
         return self._driver
 
     # ---- recording ------------------------------------------------------------------------
@@ -230,41 +236,6 @@ class Simulator:
             with contextlib.suppress(OSError):
                 shutil.rmtree(self._video.parent, ignore_errors=True)
             self._video = None
-
-
-def driver_class() -> Any:
-    """journey-walker's `IOSDevice`, or None when the installed version has none."""
-    try:
-        module = importlib.import_module("journey_walker.device.ios")
-    except ImportError:
-        return None
-    return getattr(module, "IOSDevice", None)
-
-
-class LookOnly:
-    """The `Phone` thennow's runner wants, for a simulator without a driver: it can take a
-    screenshot; a touch says what is missing."""
-
-    def __init__(self, sim: Simulator) -> None:
-        self.sim = sim
-
-    def observe(self, screenshot: bool = True) -> Observation:
-        png = self.sim.screenshot()
-        width, height = struct.unpack(">II", png[16:24])
-        return Observation(png if screenshot else b"", (), "", (width, height))
-
-    def _cannot(self) -> DeviceError:
-        return DeviceError("touching an iOS screen needs journey-walker's iOS driver, which "
-                           "is not released yet")
-
-    def tap(self, x: int, y: int) -> None:
-        raise self._cannot()
-
-    def press_back(self) -> None:
-        raise self._cannot()
-
-    def swipe(self, x1: int, y1: int, x2: int, y2: int, ms: int = 400) -> None:
-        raise self._cannot()
 
 
 def _bundle_id(app: Path) -> str:

@@ -85,3 +85,18 @@ def test_pods_install_only_when_the_locks_change(tmp_path: Path,
 def test_ios_root_needs_a_podfile(tmp_path: Path) -> None:
     with pytest.raises(SetupError, match="Podfile"):
         rn.ios_root(tmp_path)
+
+
+def test_new_packages_mean_the_pods_are_installed_again(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Podfile may put files into the packages; installing them afresh takes those away."""
+    did: list[str] = []
+    monkeypatch.setattr(rn, "_run", lambda cmd, *_a: did.append(cmd[0]))
+    _touch(tmp_path, "package-lock.json", "ios/Podfile", "ios/Podfile.lock",
+           "node_modules/x", "ios/Pods/x")
+    rn.prepare_ios(tmp_path, tmp_path / "log")
+    rn.prepare_ios(tmp_path, tmp_path / "log")
+    assert did == ["npm", "pod"]                           # nothing changed: neither again
+    (tmp_path / "node_modules/.thennow-lock").unlink()     # the packages went away
+    rn.prepare_ios(tmp_path, tmp_path / "log")
+    assert did == ["npm", "pod", "npm", "pod"]

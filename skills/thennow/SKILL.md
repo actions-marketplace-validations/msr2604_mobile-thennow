@@ -32,11 +32,11 @@ open pull request, or writes a local page when there is none.
 
 | result | exit | what to tell the user |
 |---|---|---|
-| `changed` | 0 | The screens changed; link the comment or page. Check the boxes show what you meant to change. |
-| `no visible change` | 0 | The screens it reached look the same. If you meant a visible change, it did not show. |
-| `no screen affected` | 0 | The change reaches no screen; nothing to record. |
+| `changed` | 0 | The screens changed; link the comment or page. Check the before and after pictures show what you meant to change. |
+| `no visible change` | 0 | Every screen your change reaches was compared and looks the same. If you meant a visible change, it did not show. |
+| `no screen affected` | 0 | The change reaches no screen (from reading the code; nothing is compared). The changed app's start is recorded. |
 | `unexpected change` | 3 | A screen your change should not touch changed. Look at it before anything else: fix it, or explain why it changed. |
-| `could not verify` | 4 | Nothing your change reaches could be recorded. Say so plainly; list each screen's `detail`. |
+| `could not verify` | 4 | Something your change reaches could not be checked: a screen not reached or behind sign-in, more than 5 screens, or code thennow cannot read. Say so plainly; list each screen's `detail` and the `skipped` reasons. |
 
 Exit code 2 is an error before recording (setup, build); its message says what to fix.
 

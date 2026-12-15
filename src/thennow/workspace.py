@@ -11,7 +11,7 @@ import fcntl
 import hashlib
 import json
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -37,9 +37,16 @@ class Workspace:
         self.work = home / "work" / self.key
         self.src = self.work / "src"
         self.builds = home / "cache" / "builds" / self.key
-        self.paths_file = home / "cache" / "paths" / f"{self.key}.json"
-        self.sign_in_file = home / "cache" / "paths" / f"{self.key}.sign-in.json"
-        self.stale_file = home / "cache" / "paths" / f"{self.key}.stale.json"
+        self.on("android")
+
+    def on(self, platform: str) -> None:
+        """Keep the saved paths of `platform`. An app often has one id on both, but its
+        buttons and first-launch pages differ, so a path of one is no path of the other."""
+        name = self.key if platform == "android" else f"{self.key}.{platform}"
+        paths = self.home / "cache" / "paths"
+        self.paths_file = paths / f"{name}.json"
+        self.sign_in_file = paths / f"{name}.sign-in.json"
+        self.stale_file = paths / f"{name}.stale.json"
 
     # ---- the copy ------------------------------------------------------------------
     @contextmanager
@@ -91,16 +98,23 @@ class Workspace:
             return built, json.loads(meta.read_text(encoding="utf-8"))
         return None
 
-    def keep(self, commit: str, variant: str, built: Path, meta: dict[str, Any]) -> Path:
+    def keep(self, commit: str, variant: str, built: Path, meta: dict[str, Any],
+             finish: Callable[[Path], object] | None = None) -> Path:
+        """Keep a build for later runs. `finish`: work still to do on the kept copy. The
+        facts file is written last: a build without it does not count as kept, so one that
+        was cut short or not finished is built again."""
         self.builds.mkdir(parents=True, exist_ok=True)
         dest = self.builds / f"{commit}-{variant}{built.suffix}"
+        facts = self.builds / f"{commit}-{variant}.json"
+        facts.unlink(missing_ok=True)
         if built.is_dir():
             shutil.rmtree(dest, ignore_errors=True)
             shutil.copytree(built, dest, symlinks=True)
         else:
             shutil.copy2(built, dest)
-        (self.builds / f"{commit}-{variant}.json").write_text(json.dumps(meta, indent=2) + "\n",
-                                                              encoding="utf-8")
+        if finish is not None:
+            finish(dest)
+        facts.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         return dest
 
     # ---- saved paths (R12) ------------------------------------------------------------

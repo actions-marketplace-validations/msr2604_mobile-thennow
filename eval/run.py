@@ -1,20 +1,26 @@
 """Run the screen finder on the golden pull requests and score it.
 
-    python eval/run.py [--cache FOLDER] [--only APP] [--json FILE]
+    python eval/run.py [--cache FOLDER] [--only APP] [--json FILE] [--read]
 
 Each app is cloned once into the cache (without file contents until they are needed).
-Nothing is built or run: the finder only reads files.
+Nothing is built or run: the finder only reads files. With --read, Claude reads each change
+too (one call a pull request, on your Claude plan) and the two readings are scored together,
+as a real run uses them.
 """
 
 import argparse
 import json
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+from journey_core.errors import JourneyError
 from mobile_screen_graph import SetupError
 
-from thennow import finder, gitio
+from thennow import finder, gitio, plan
+from thennow.report import Report
+from thennow.run import MODEL
 
 HERE = Path(__file__).parent
 
@@ -24,6 +30,7 @@ def main() -> int:
     parser.add_argument("--cache", type=Path, default=finder.HOME / "eval")
     parser.add_argument("--only", help="run one app (its key in golden.json)")
     parser.add_argument("--json", type=Path, help="write every result here")
+    parser.add_argument("--read", action="store_true", help="Claude reads each change too")
     args = parser.parse_args()
     golden = json.loads((HERE / "golden.json").read_text(encoding="utf-8"))
     results = []
@@ -32,7 +39,7 @@ def main() -> int:
             continue
         repo = _clone(args.cache, key, app["repo"])
         for case in app["cases"]:
-            results.append({"app": key, **_run(repo, app, case)})
+            results.append({"app": key, **_run(repo, app, case, args.read)})
             print(_line(results[-1]), flush=True)
     _summary(results)
     if args.json:
@@ -49,14 +56,29 @@ def _clone(cache: Path, key: str, repo: str) -> Path:
     return dest
 
 
-def _run(repo: Path, app: dict, case: dict) -> dict:
+def _read(repo: Path, report: Report) -> dict:
+    """The second reading, merged into `report`; what Claude itself said."""
+    if not finder.worth_reading(report):
+        return {"claude": None}
+    with tempfile.TemporaryDirectory(prefix="thennow-eval-") as folder:
+        gitio.write_commit(repo, report.head, Path(folder))
+        reading = plan.read(plan.CodeLLM(MODEL, Path(folder)), report, repo)
+    said = [{"name": s.name, "why": s.why, "taps": [t["words"] for t in s.route],
+             "needs_account": s.scope == "sign_in"} for s in reading.screens]
+    plan.merge(report, reading, finder.CAP)
+    return {"claude": {"visible": reading.visible, "screens": said}}
+
+
+def _run(repo: Path, app: dict, case: dict, read: bool = False) -> dict:
     started = time.monotonic()
     out = {"pr": case["pr"], "kind": case["kind"], "truth": case.get("truth", []),
            "visible": case["visible"]}
     try:
         base, head, title = gitio.pull_request(repo, case["pr"])
         report = finder.find_in_repo(repo, base, head, app["platform"], app["framework"])
-    except SetupError as err:
+        if read:
+            out |= _read(repo, report)
+    except (SetupError, JourneyError) as err:
         return {**out, "error": str(err)}
     picks = [p.name for p in report.picks]
     everything = picks + [p.name for p in report.others]

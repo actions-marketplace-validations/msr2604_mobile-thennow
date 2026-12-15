@@ -69,9 +69,7 @@ Gradle build), later runs about 4 minutes.
 React Native on iOS works the same way: packages, then `pod install` (only when the lock
 files change), a Debug build for the simulator, and a production bundle written into the
 kept copy of the app as `main.jsbundle`, which a debug app loads when no Metro answers; the
-app is then signed again to run locally. Until journey-walker's iOS driver is out, iOS
-records only screens with a saved path, so `thennow path --start` saves "the screen the app
-opens on". Tested on BlueWallet: a bigger red empty-list text on the wallet list is flagged
+app is then signed again to run locally. Tested on BlueWallet: a bigger red empty-list text on the wallet list is flagged
 as changed, a rename there is "no visible change". First build about 3 minutes (pods 1.5,
 Xcode 1.5), later builds under 20 seconds, runs under 2 minutes.
 
@@ -118,8 +116,7 @@ Not done: custom views named in XML layouts are not traced back to their layouts
 
 **Status (2026-12-13):** simulator (its own, named "thennow"), xcodebuild with local signing
 and a project setup command, recording and the change check work. Taps come from
-journey-walker's iOS driver (`IOSDevice`), used when the installed walker has it; it is not
-released yet. iOS asks "Open in …?" before a deep link, so links need the driver too.
+journey-walker's iOS driver (`IOSDevice`, released in 0.2.0). iOS asks "Open in …?" before a deep link, so links need the driver too.
 
 ### Signed out only
 
@@ -203,6 +200,92 @@ Reach and alarm fixes from the V3 evals (2026-12-14), for every app:
   is forgotten, so paths that tap live content (an event, a dated card) heal themselves.
 - A control is judged only on its own screen, the last screenshot. The screens on the way
   to it (often the launch screen, which the PR may change) are kept but not judged.
+- The explorer can "wait" on a screen that is still loading: up to 20 s for it to change,
+  at most 2 waits a search, and waits do not use up moves. A wait is kept in the saved path,
+  so a replay waits too. If nothing changed, the model is told so and steered to another
+  item (one that is live or has content). Seen on Lichess 4118: rounds that had not started
+  spun forever and the model spent its moves scrolling to "wait".
+
+### Easy to set up (2026-12-14)
+
+- GitHub Action (`action.yml`, Android on ubuntu-latest): KVM, JDK, ffmpeg, emulator image,
+  saved directions cached between runs, report kept as an artifact, alarm fails the job.
+  A Claude Code token reaches only Claude Code, through a wrapper (thennow's model call
+  passes no secrets on). Guide: docs/use/github-actions.md.
+- `--base-apk/--head-apk`: use APKs built elsewhere; nothing is built (no JDK, no flags).
+- `thennow setup` (Mac or Linux): shows the plan, asks, installs only what is missing
+  (Homebrew/apt tools, sdkmanager parts, one `thennow` AVD); never accepts SDK licenses
+  for you. Guide: docs/use/mac.md.
+- `run --json` and `run --fail-on-alarm` for CI.
+- The comment: no red boxes. A changed screen shows plain before and after pictures of the
+  step that changed, and the before/after video folded. A screen that looks the same shows only the
+  after video. A PR with no screen to change records only the changed app from its start
+  and says "No UI or experience change".
+- Not yet: tried on a real GitHub runner; published on PyPI; the repo is private, so
+  other repos cannot use the action until it is public.
+
+### Verdicts that fail closed (2026-12-14, after a full review)
+
+- All rules that turn recordings into a status live in `verdict.py` (no device needed) and
+  are tested there: 57 deliberate breaks of those rules, all caught by the tests.
+- "No UI or experience change expected" only when the finder read every changed file and
+  followed every changed declaration. Code it cannot read (Java, Objective-C, native code
+  in a React Native or Flutter app), changed code no screen was linked to, or no screens
+  found: "could not tell", result `could not verify`. An app manifest change compares the
+  app's start.
+- Screens past the limit of 5 are named in the comment and block "no change".
+- `no visible change` needs every screen the change reaches compared; one screen that
+  matched no longer speaks for the ones not reached.
+- No alarm when the finder cannot vouch for a control: the change also touches the app
+  shell, a dependency or a resource, or part of it could not be read.
+- A part that holds still on base and changes by itself on head is not masked into "the
+  same": the screen is "not compared".
+- A screen found only on head is tried on base with head's path before it is called new.
+- The comment lists every compared screen, shows finder notes, and escapes text that comes
+  from the app or the change.
+- A wait that changed nothing is not saved in a path. `start` and `hook` keep
+  `--base-apk/--head-apk`.
+- Still open from the review: device errors that lose a run, cleanup without a device id,
+  the Action's blockers, security hardening, README. See the review notes.
+
+### The same for every platform (2026-12-14)
+
+- What a platform or toolkit changes (how the app is built, which device runs it) is in
+  `apps.py`, in one shape for all. `run.py` never asks which platform it has; a test checks
+  that. Every device has the same shape too (`device/__init__.py`).
+- The explorer gets the words a screen shows for every toolkit (`words.py`): Kotlin, Swift,
+  Dart and JavaScript code, and Android XML, ARB, JSON, .strings and .xcstrings files. Before,
+  Flutter and React Native screens got none.
+- One slow-start rule: the app is started once, and only if it sits on a screen without
+  words that then changes do recordings wait past it. Before: a fixed wait for Flutter on iOS.
+- A build counts as kept only after its last step (React Native's iOS bundle), and
+  thennow's copy of the source always ends at head.
+- iOS taps: journey-walker 0.2.1 has the driver, so thennow needs that version and the
+  simulator is driven like an emulator. Saved paths are kept apart for each platform: one app
+  often has one id on both.
+
+### Claude plans, the phone follows (2026-12-15)
+
+- `plan.py`: one call per change. Claude gets the diff, reads the source around it (read-only
+  tools, kept in the source folder), and names the affected screens, the taps to each from a
+  fresh install, and which need an account.
+- The finder stays as the second reading. Screens Claude names come first; a screen whose own
+  code changed is recorded either way; "no UI change" needs both.
+- The recorder makes the planned taps, then the explorer looks: one call when the plan was
+  right, and it takes over from there when it was not.
+- `python eval/run.py --read` scores the two readings together on the golden pull requests:
+  0.81 of the truly affected screens named, against 0.68 for the finder alone
+  ([docs/eval/plan.md](docs/eval/plan.md)).
+- Device runs, from no saved path: Now in Android (a gap on the Saved tab) and BlueWallet on
+  the iOS simulator (a bigger logo on About, two taps in) both say "changed", and the pictures
+  show exactly that change. 2 and 4 model calls, 234 and 266 s. On BlueWallet the first planned
+  tap was wrong (the button has an icon and no words) and the explorer found the way.
+- Wikipedia on iOS: five taps in, reached alone. Its "changed" is not proof: the app shows the
+  changed card at random, and it was missing from the base recording.
+- React Native on iOS: new packages now always mean `pod install` again (a Podfile can put
+  files into the packages; BlueWallet's build failed without it).
+- Known: a way through animated first-launch pages is slow (about 98 s a recording on
+  Wikipedia, five recordings a screen).
 
 ## V4: Team memory
 

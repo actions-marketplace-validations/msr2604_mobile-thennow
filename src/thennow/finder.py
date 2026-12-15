@@ -71,19 +71,60 @@ def find(root: Path, changes: list[FileChange], platform: str = "", framework: s
         sorted_files = _with_resources(code_root, changes, subdir, exts, sorted_files, report)
     if not sorted_files:
         report.pr_class = PrClass.NO_SOURCE if report.possible else PrClass.NONE
+        report.unjudged = _unjudged(report)
         return report
 
     source = analyze(App("app", how), where, code_root)
     graph = lang.build(code_root, how, where)
     found = surfaces.find(source, graph, code_root)
     report.notes += found.notes
+    report.screens = sorted({s.name for s in found.own if s.kind == SCREEN})
     if not found.own:
-        report.notes.append("no screens were found in this app's code, so nothing can be "
-                            "proposed")
+        report.notes.append(NO_SCREENS)
     reaches = _walk(sorted_files, graph, found, report)
     _rank(reaches, graph, found, report)
     _openers(report, source, graph, found)
+    report.unjudged = _unjudged(report)
     return report
+
+
+NO_SCREENS = "no screens were found in this app's code, so nothing can be proposed"
+_NOT_READ = ("not read as the app's code on this platform",
+             "the change is outside any declaration (types, imports)")
+
+
+def _unjudged(report: Report) -> list[str]:
+    """Why the finder cannot say that the screens it did not name stay the same, in words.
+    Empty when every changed file was read and every changed declaration was followed to a
+    screen, to the app shell, or to nothing that draws (previews, comments, tests)."""
+    out = []
+    if NO_SCREENS in report.notes:
+        out.append("no screens were found in this app's code")
+    unread = report.unread + [s["file"] for s in report.skipped if s["why"] in _NOT_READ]
+    if unread:
+        out.append("changed code thennow could not read: " + _some(unread))
+    if report.unreached:
+        out.append("changed code no screen was linked to: " + _some(report.unreached))
+    return out
+
+
+_QUIET = ("documentation", "CI or editor settings", "build tooling", "tests or tooling",
+          "only comments, imports or test names changed", "only preview code changed",
+          "outside the app's folder")
+
+
+def worth_reading(report: Report) -> bool:
+    """Is there anything in the change a second reading could find? Not when every file is
+    documentation, CI, tests or tooling."""
+    return bool(report.picks or report.others or report.shell or report.possible
+                or report.unreached or report.unjudged
+                or any(s["why"] not in _QUIET for s in report.skipped))
+
+
+def _some(names: list[str], most: int = 4) -> str:
+    shown = [Path(n).name for n in names[:most]]
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
 def _with_resources(code_root: Path, changes: list[FileChange], subdir: str,
@@ -133,6 +174,9 @@ def _sort(changes: list[FileChange], exts: tuple[str, ...], subdir: str,
             report.possible.append({"file": change.path, "why": why})
         elif kind is Bucket.SNAPSHOT:
             snapshots.append(change.path)
+        elif kind is Bucket.UNREAD:
+            report.unread.append(change.path)
+            report.skipped.append({"file": change.path, "why": why})
         else:
             report.skipped.append({"file": change.path, "why": why})
     if snapshots:

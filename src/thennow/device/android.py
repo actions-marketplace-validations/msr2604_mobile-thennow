@@ -30,8 +30,10 @@ def sdk_root() -> Path | None:
     for name in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
         if os.environ.get(name):
             return Path(os.environ[name])
-    usual = Path.home() / "Library" / "Android" / "sdk"
-    return usual if usual.is_dir() else None
+    for usual in (Path.home() / "Library" / "Android" / "sdk", Path.home() / "Android" / "Sdk"):
+        if usual.is_dir():
+            return usual
+    return None
 
 
 def tool(name: str) -> str | None:
@@ -56,6 +58,8 @@ class Emulator:
     """One emulator for one run. `start()` uses a running emulator of the same AVD, or
     starts one headless; an emulator of another AVD may be another tool's and is left
     alone. `shutdown()` stops only an emulator this object started."""
+
+    status_bar = 0.035
 
     def __init__(self, avd: str = "", sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:

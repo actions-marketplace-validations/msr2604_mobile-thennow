@@ -13,18 +13,14 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
 
-from journey_core.errors import DeviceError
+from journey_core.errors import ConfigError, DeviceError, LLMError
 from journey_core.llm import LLM, ClaudeCodeLLM
 from mobile_screen_graph import SetupError
 
-from thennow import __version__, finder, media, regions
-from thennow.build import flutter, gradle, rn, xcode
-from thennow.device.android import Emulator, sdk_root
-from thennow.device.ios import Simulator
+from thennow import apps, finder, media, plan, verdict, words
+from thennow.device import Device
 from thennow.reach import (
     MAX_CALLS,
     MAX_STEPS,
@@ -34,78 +30,35 @@ from thennow.reach import (
     Goal,
     Runner,
     Step,
-    related_files,
-    string_table,
-    texts,
 )
 from thennow.report import Pick, PrClass, Report
+from thennow.verdict import (
+    AFTER,
+    AFTER_ONLY,
+    CHANGED,
+    CONTROL,
+    NEEDS_SIGN_IN,
+    NEW,
+    NO_SCREEN,
+    NOT_COMPARED,
+    NOT_REACHED,
+    SAME,
+    UNEXPECTED,
+    UNVERIFIED,
+    Journey,
+    Run,
+    Shots,
+    outcome,
+)
 from thennow.workspace import STALE_RUNS, Workspace
 
-SCHEMA = 1
-STATUS_BAR = {"android": 0.035, "ios": 0.065}   # its share of the screen's height
-REACT_NATIVE = "react-native"
-FLUTTER = "flutter"
 LAUNCH_EXTRA = 10.0       # more seconds the first screen may take to stop moving
-FLUTTER_BOOT = 20.0       # seconds a Flutter debug app may take to draw its first frame
+BOOT_SECONDS = 20.0       # seconds an app may take to get past its launch screen
 MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
           "safety": "behind a step a test never takes"}
 
-Shots = list[tuple[bytes, bool]]   # a recording's screenshots, and whether each settled
-
-# journey statuses
-CHANGED, SAME, NOT_COMPARED = "changed", "no visible change", "not compared"
-NEEDS_SIGN_IN, NOT_REACHED, NEW = "needs sign-in", "could not reach", "new on head"
-UNEXPECTED = "unexpected change"          # a control screen changed
-CONTROL = "control"                       # a journey's kind: a screen the PR should not touch
 CONTROLS = 2                              # control screens per run, by default
-
-
-@dataclass(slots=True)
-class Journey:
-    name: str
-    kind: str = "screen"
-    why: str = ""                         # why it was picked, in words
-    chain: list[str] = field(default_factory=list)
-    file: str = ""                        # where the screen is defined
-    status: str = NOT_COMPARED
-    how: str = ""                         # launch, saved, explorer
-    steps: list[dict[str, Any]] = field(default_factory=list)
-    detail: str = ""                      # what failed, or the state a change may need
-    shots: int = 0                        # screenshot pairs compared
-    differ: list[int] = field(default_factory=list)   # steps whose screenshots differ
-    moving: list[int] = field(default_factory=list)   # steps whose screen never settled
-    noisy: list[int] = field(default_factory=list)    # steps that change by themselves
-    boxes: dict[str, list[list[int]]] = field(default_factory=dict)   # step: x0 y0 x1 y1
-    masked: dict[str, float] = field(default_factory=dict)   # step: share left out as noise
-    files: dict[str, str] = field(default_factory=dict)
-    openers: list[str] = field(default_factory=list)   # screens whose code opens it
-    on_the_way: list[int] = field(default_factory=list)   # control: earlier steps that differ
-
-
-@dataclass(slots=True)
-class Run:
-    id: str
-    repo: str
-    base: str
-    head: str
-    platform: str
-    framework: str
-    pr: int | None = None
-    title: str = ""
-    pr_class: str = PrClass.NONE.value
-    journeys: list[Journey] = field(default_factory=list)
-    skipped: list[str] = field(default_factory=list)        # picks not recorded, and why
-    notes: list[str] = field(default_factory=list)
-    local: bool = False          # head is the checkout with uncommitted work (thennow verify)
-    app: str = ""
-    variant: str = ""
-    seconds: dict[str, float] = field(default_factory=dict)
-    model_calls: int = 0
-    version: str = __version__
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"schema": SCHEMA, **asdict(self)}
 
 
 def run_id(head: str) -> str:
@@ -124,11 +77,14 @@ class Recorder:
     def __init__(self, home: Path, repo: Path, log: Callable[[str], None] = print,
                  llm: LLM | None = None, avd: str = "", setup: str = "",
                  noise: bool = True, controls: int = CONTROLS,
-                 build_args: Sequence[str] = ()) -> None:
+                 build_args: Sequence[str] = (),
+                 apks: tuple[Path, Path] | None = None, reader: LLM | None = None) -> None:
         self.home = home
+        self.apks = apks                      # built elsewhere (CI): base, head; no builds
         self.ws = Workspace(home, repo)
         self.log = log
         self._llm = llm
+        self._reader = reader                 # reads the change (tests give a fake)
         self.avd = avd
         self.setup = setup
         self.noise = noise                    # record base twice to find what moves alone
@@ -162,21 +118,20 @@ class Recorder:
         folder.mkdir(parents=True, exist_ok=True)
         run.seconds["find"] = report.seconds
         self.code = self.ws.src / subdir if subdir else self.ws.src
+        self.ws.on(report.platform)
+        self._second_reading(report, subdir)
+        run.pr_class = report.pr_class.value
+        run.seconds["read"] = round(time.monotonic() - started - report.seconds, 1)
         run.journeys = self._plan(report, run)
         self.log(f"{report.pr_class.value}: {len(run.journeys)} journeys to record")
+        if not run.journeys:
+            return self._after_only(run, report, subdir, folder, started)
         if not any(j.status == NOT_COMPARED for j in run.journeys):
             self._save(run, folder)
             return run, folder
-        device: Device
-        if report.platform == "ios":
-            base_apk, head_apk = self._build_ios(run, report.framework, subdir, folder)
-            device = Simulator()
-        else:
-            sdk = sdk_root()
-            if sdk is None:
-                raise SetupError("the Android SDK was not found: set ANDROID_HOME")
-            base_apk, head_apk = self._build(run, report, subdir, sdk, folder)
-            device = Emulator(self.avd)
+        kind = self._kind(report)
+        base_apk, head_apk = self._build(run, kind, subdir, folder)
+        device = kind.device()
         run.journeys += self._controls(report, run)
         try:
             t = time.monotonic()
@@ -198,7 +153,55 @@ class Recorder:
         self._save(run, folder)
         return run, folder
 
+    def _after_only(self, run: Run, report: Report, subdir: str, folder: Path,
+                    started: float) -> tuple[Run, Path]:
+        """No screen should change: build and record only the changed app, from its start,
+        so the PR still shows what using it looks like. Nothing is compared."""
+        why = ("thennow could not tell which screens this change reaches" if run.skipped
+               else "nothing this change touches is used by a screen")
+        journey = Journey("App start", AFTER, why, status=AFTER_ONLY, how="launch")
+        run.journeys = [journey]
+        kind = self._kind(report)
+        head_apk = self._build(run, kind, subdir, folder, ("head",))[0]
+        device = kind.device()
+        self.log("no screen should change: recording the changed app only")
+        try:
+            device.start()
+            device.prepare()
+            device.uninstall(run.app)
+            device.install(head_apk)
+            runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
+            boot = self._boot(device, runner, run.app)
+            video, _, _ = self._take(device, runner, run.app, [],
+                                     folder / _slug(journey.name) / "after-raw.mp4", boot)
+            journey.files["after_raw"] = str(video)
+        finally:
+            device.uninstall(run.app)
+            device.shutdown()
+        self._stitch(journey, folder)
+        run.seconds["total"] = round(time.monotonic() - started, 1)
+        self._save(run, folder)
+        return run, folder
+
     # ---- what to record --------------------------------------------------------------
+    def _second_reading(self, report: Report, subdir: str) -> None:
+        """Claude reads the change too (plan.py): the screens, and the way to each."""
+        if not finder.worth_reading(report):
+            return
+        root = self.ws.checkout(report.head)
+        self.budget[0] -= 1
+        try:
+            reading = plan.read(self._reader or plan.CodeLLM(MODEL, root), report, self.ws.repo,
+                                subdir)
+        except (ConfigError, LLMError) as err:
+            self.log(f"Claude did not read the change: {err}")
+            plan.missing(report, str(err))
+            return
+        plan.merge(report, reading, finder.CAP)
+        named = ", ".join(s.name + (" (needs an account)" if s.scope == "sign_in" else "")
+                          for s in reading.screens)
+        self.log(f"Claude read the change: {named or 'no screen changes'}")
+
     def _plan(self, report: Report, run: Run) -> list[Journey]:
         journeys = []
         for pick in report.picks:
@@ -209,19 +212,35 @@ class Recorder:
                                         status, detail=_LATER[pick.scope]))
                 continue
             journeys.append(Journey(pick.name, pick.kind, why, pick.chain, pick.file,
-                                    openers=pick.openers))
+                                    openers=pick.openers, route=pick.route))
         if not journeys and report.pr_class in (PrClass.SHELL, PrClass.NO_SOURCE):
             why = ("the change is in the app shell" if report.pr_class is PrClass.SHELL
                    else "a dependency or resource changed")
             journeys.append(Journey("App start", "screen", why, how="launch"))
-        run.notes += report.hints + report.notes
+        if report.others:
+            # screens the change reaches that are not recorded: never dropped silently
+            names = ", ".join(p.name for p in report.others)
+            run.skipped.append(f"{len(report.others)} more screen"
+                               f"{'s' if len(report.others) > 1 else ''} past the limit of "
+                               f"{finder.CAP} a run: {names}")
+        if journeys:
+            # what was compared is said about those screens only; the rest is noted
+            run.notes += [f"not judged: {why}" for why in report.unjudged]
+        else:
+            # no screen was named, and the finder could not read everything: that is
+            # "could not tell", not "no screen changes"
+            run.skipped += report.unjudged
+        run.notes += report.hints + [n for n in report.notes if n != finder.NO_SCREENS]
         return journeys
 
     def _controls(self, report: Report, run: Run) -> list[Journey]:
         """Screens to replay that the PR should not change: saved paths of screens the
-        finder did not name, shortest first. None when the change is in the shell or a
-        dependency, where every screen may change."""
-        if self.controls <= 0 or report.pr_class in (PrClass.SHELL, PrClass.NO_SOURCE):
+        finder did not name, shortest first. A control that changes is an alarm, and the
+        alarm rests on "the finder says this change does not reach it". So there are none
+        when that cannot be said: the change is (also) in the app shell, a dependency or a
+        resource, where every screen may change, or part of it could not be read."""
+        if (self.controls <= 0 or report.pr_class in (PrClass.SHELL, PrClass.NO_SOURCE)
+                or report.shell or report.possible or report.unjudged):
             return []
         named = {p.name for p in report.picks + report.others} | {j.name for j in run.journeys}
         saved = self.ws.saved_paths().get(run.app, {})
@@ -248,118 +267,92 @@ class Recorder:
         folder = self.home / "runs" / f"prepare-{run.id}"
         folder.mkdir(parents=True, exist_ok=True)
         self.code = self.ws.src / subdir if subdir else self.ws.src
-        if report.platform == "ios":
-            return self._build_ios(run, report.framework, subdir, folder, ("base",))[0]
-        sdk = sdk_root()
-        if sdk is None:
-            raise SetupError("the Android SDK was not found: set ANDROID_HOME")
-        return self._build(run, report, subdir, sdk, folder, ("base",))[0]
+        return self._build(run, self._kind(report), subdir, folder, ("base",))[0]
 
     # ---- builds ------------------------------------------------------------------------
-    def _build(self, run: Run, report: Report, subdir: str, sdk: Path,
-               folder: Path, sides: tuple[str, ...] = ("base", "head")) -> list[Path]:
+    def _kind(self, report: Report) -> apps.Kind:
+        return apps.kind(report.platform, report.framework, self.avd, self.ws.work / "derived")
+
+    def _build(self, run: Run, kind: apps.Kind, subdir: str, folder: Path,
+               sides: tuple[str, ...] = ("base", "head")) -> list[Path]:
+        """The app at each commit: given, kept from an earlier run, or built. The source is
+        checked out even when nothing is built, so thennow's copy ends at the last side (the
+        explorer reads the screens' words from it)."""
+        if self.apks is not None:
+            return self._given(run, kind, sides)
         out = []
+        slot = kind.slot + self.build_tag
         for side in sides:
             commit = run.base if side == "base" else run.head
-            src = self._checkout(commit, subdir, report.framework)
-            app = src / subdir if subdir else src
-            if report.framework == FLUTTER:
-                name = "flutter-profile"
-            else:
-                root = rn.android_root(app) if report.framework == REACT_NATIVE else app
-                name = gradle.variant(root, gradle.app_module(root))
-            slot = name + self.build_tag
-            cached = self.ws.cached(commit, slot)
-            if cached is not None:
-                apk, meta = cached
+            src = self.ws.checkout(commit)
+            root = src / subdir if subdir else src
+            kept = self.ws.cached(commit, slot, kind.ext)
+            if kept is not None:
+                path, meta = kept
                 self.log(f"{side}: cached build of {commit[:10]}")
                 run.seconds[f"build_{side}"] = 0.0
             else:
-                log = folder / f"build-{side}.log"
-                if report.framework == FLUTTER:
-                    self.log(f"{side}: building the Flutter app (profile) at {commit[:10]}")
-                    built = flutter.build(app, sdk, log, self.build_args)
-                else:
-                    if report.framework == REACT_NATIVE:
-                        self.log(f"{side}: installing packages and bundling the JavaScript")
-                        run.seconds[f"js_{side}"] = rn.prepare(app, folder / f"js-{side}.log")
-                    self.log(f"{side}: building {name} at {commit[:10]}")
-                    built = gradle.build(root, gradle.app_module(root), name, sdk, log,
-                                         self.build_args)
-                meta = {"package": built.package, "variant": built.variant}
-                apk = self.ws.keep(commit, slot, built.path, meta)
-                run.seconds[f"build_{side}"] = built.seconds
+                self._run_setup(src, kind.env(root) if self.setup else None)
+                self.log(f"{side}: building the app at {commit[:10]}")
+                built = kind.build(root, folder / f"build-{side}.log", self.build_args)
+                meta = {"package": built.app, "variant": built.variant}
+                began = time.monotonic()
+                path = self.ws.keep(commit, slot, built.path, meta, built.finish)
+                run.seconds[f"build_{side}"] = round(
+                    built.seconds + time.monotonic() - began, 1)
             run.app, run.variant = meta["package"], meta["variant"]
-            out.append(apk)
+            out.append(path)
         return out
 
-    def _build_ios(self, run: Run, framework: str, subdir: str,
-                   folder: Path, sides: tuple[str, ...] = ("base", "head")) -> list[Path]:
-        out = []
+    def _given(self, run: Run, kind: apps.Kind, sides: tuple[str, ...]) -> list[Path]:
+        """Apps built elsewhere, for example by the project's own CI job: nothing is built,
+        so neither a JDK nor the project's build tools are needed."""
+        given = dict(zip(("base", "head"), self.apks or (), strict=False))
+        out, names = [], []
         for side in sides:
-            commit = run.base if side == "base" else run.head
-            cached = self.ws.cached(commit, "sim-debug" + self.build_tag, ".app")
-            if cached is not None:
-                app, meta = cached
-                self.log(f"{side}: cached build of {commit[:10]}")
-                run.seconds[f"build_{side}"] = 0.0
-            else:
-                src = self._checkout(commit, subdir, framework)
-                root = src / subdir if subdir else src
-                log = folder / f"build-{side}.log"
-                js = folder / f"js-{side}.log"
-                seconds = 0.0
-                if framework == REACT_NATIVE:
-                    self.log(f"{side}: installing packages and pods at {commit[:10]}")
-                    seconds += rn.prepare_ios(root, js)
-                self.log(f"{side}: building for the simulator at {commit[:10]}")
-                if framework == FLUTTER:
-                    built = flutter.build_ios(root, log, self.build_args)
-                else:
-                    xroot = rn.ios_root(root) if framework == REACT_NATIVE else root
-                    built = xcode.build(xroot, self.ws.work / "derived", log,
-                                        extra=self.build_args)
-                meta = {"package": built.bundle_id, "variant": f"{built.scheme} Debug"}
-                app = self.ws.keep(commit, "sim-debug" + self.build_tag, built.path, meta)
-                if framework == REACT_NATIVE:
-                    # into the kept copy: a bundle left in Xcode's own output would be
-                    # seen by the next build's scripts (a source map upload, say)
-                    seconds += rn.bundle_ios(root, app, js)
-                run.seconds[f"build_{side}"] = round(built.seconds + seconds, 1)
-            run.app, run.variant = meta["package"], meta["variant"]
-            out.append(app)
+            path = given[side].resolve()
+            if not path.is_file():
+                raise SetupError(f"the {side} APK {path} does not exist")
+            names.append(kind.app_of(path))
+            run.seconds[f"build_{side}"] = 0.0
+            self.log(f"{side}: given APK {path.name}")
+            out.append(path)
+        if len(set(names)) > 1:
+            raise SetupError(f"the two APKs are different apps: {names[0]} and {names[1]}")
+        run.app, run.variant = names[-1], "given"
+        self.ws.checkout(run.head)          # the explorer reads the screens' words from it
         return out
 
-    def _checkout(self, commit: str, app: str = "", framework: str = "") -> Path:
-        """The source at `commit`, prepared by the project's setup command. For a Flutter
-        app the setup runs with the Flutter the project pins first on PATH."""
-        src = self.ws.checkout(commit)
-        if self.setup:
-            env = None
-            if framework == FLUTTER:
-                root = src / app if app else src
-                env = flutter.environment(flutter.tool(*flutter.pinned(root)))
-            done = subprocess.run(["/bin/sh", "-c", self.setup], cwd=src, capture_output=True,
-                                  text=True, timeout=1200, check=False, env=env)
-            if done.returncode:
-                tail = (done.stdout + done.stderr).strip()[-600:]
-                raise SetupError(f"the setup command failed: {tail}")
-        return src
+    def _run_setup(self, src: Path, env: dict[str, str] | None) -> None:
+        """The project's own command that prepares a fresh copy for building."""
+        if not self.setup:
+            return
+        done = subprocess.run(["/bin/sh", "-c", self.setup], cwd=src, capture_output=True,
+                              text=True, timeout=1200, check=False, env=env)
+        if done.returncode:
+            tail = (done.stdout + done.stderr).strip()[-600:]
+            raise SetupError(f"the setup command failed: {tail}")
 
     # ---- the device part -----------------------------------------------------------------
-    def _both(self, run: Run, device: "Device", base_apk: Path, head_apk: Path,
+    @staticmethod
+    def _boot(device: Device, runner: Runner, app: str) -> float:
+        """Seconds a recording gives this app to get past its launch screen, found by
+        starting it once. The same rule for every toolkit: most apps need none."""
+        device.fresh(app)
+        device.launch(app)
+        return BOOT_SECONDS if runner.starts_slowly(BOOT_SECONDS) else 0.0
+
+    def _both(self, run: Run, device: Device, base_apk: Path, head_apk: Path,
               folder: Path) -> None:
         todo = [j for j in run.journeys if j.status == NOT_COMPARED]
-        # A Flutter debug build (the only kind the iOS simulator runs) takes seconds to
-        # draw its first frame; until then the launch screen shows.
-        boot = FLUTTER_BOOT if run.platform == "ios" and run.framework == FLUTTER else 0.0
-        strings = string_table(self.code)
+        strings = words.table(self.code)
         shots: dict[str, list[tuple[bytes, bool]]] = {}
         after: dict[str, list[tuple[bytes, bool]]] = {}
         device.uninstall(run.app)
         device.install(base_apk)
         runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
         self.broken = set()
+        boot = self._boot(device, runner, run.app)
         todo = openers_first(todo)
         for n, journey in enumerate(todo):
             found = self._path(run, journey, device, runner, strings, folder, "base",
@@ -381,6 +374,7 @@ class Recorder:
         device.install(head_apk)
         again = [j for j in todo if j.status == NOT_REACHED and j.kind != CONTROL
                  and j.detail.startswith("on base:")]
+        fresh: dict[str, Shots] = {}      # reached on head only, so far: to try on base
         for journey in todo:
             if journey in again:
                 found = self._path(run, journey, device, runner, strings, folder, "head",
@@ -397,33 +391,50 @@ class Recorder:
                                               folder / _slug(journey.name) / "after-raw.mp4",
                                               boot)
             journey.files["after_raw"] = str(video)
-            if journey.status == NEW:
-                continue
-            if failed and journey.kind == CONTROL:
-                # the way to it goes through other screens, which the change may touch;
-                # a control is judged on its own screen only, which head did not get to
-                journey.status = NOT_COMPARED
-                journey.detail = f"head did not get to it: {failed}"
-                continue
-            if failed:
-                journey.status = CHANGED
-                journey.detail = f"a step that worked on base failed on head: {failed}"
-                continue
-            after[journey.name] = taken
+            if journey.status == NEW and failed:
+                journey.status, journey.detail = NOT_REACHED, f"on head, {failed}"
+            elif journey.status == NEW:
+                fresh[journey.name] = taken
+            elif failed:
+                verdict.head_failed(journey, failed)
+            else:
+                after[journey.name] = taken
         self._finish(run, device, runner, (base_apk, head_apk), folder, todo, boot, shots,
-                     after)
+                     after, fresh)
 
-    def _finish(self, run: Run, device: "Device", runner: Runner, apks: tuple[Path, Path],
+    def _finish(self, run: Run, device: Device, runner: Runner, apks: tuple[Path, Path],
                 folder: Path, todo: list[Journey], boot: float,
-                shots: dict[str, list[tuple[bytes, bool]]],
-                after: dict[str, list[tuple[bytes, bool]]]) -> None:
+                shots: dict[str, Shots], after: dict[str, Shots],
+                fresh: dict[str, Shots] | None = None) -> None:
         """Compare base and head. With the noise check, base is recorded once more, after
         head: what changes by itself during the run (a live feed, a date that rolls over)
-        then differs between the two base recordings too, and is left out."""
+        then differs between the two base recordings too, and is left out.
+
+        `fresh`: screens the search found on head after failing on base. A failed search
+        proves nothing about the base build, so the path found on head is tried there
+        first: if it works, the screen is compared like any other; only if it does not is
+        the screen called new."""
+        fresh = fresh or {}
         noise: dict[str, Shots] = {}
-        if self.noise and after:
+        if fresh or (self.noise and after):
             device.uninstall(run.app)
             device.install(apks[0])
+        for journey in todo:
+            if journey.name not in fresh:
+                continue
+            steps = [Step.from_dict(s) for s in journey.steps]
+            video, taken, failed = self._take(device, runner, run.app, steps,
+                                              folder / _slug(journey.name) / "before-raw.mp4",
+                                              boot)
+            if failed:
+                if video is not None:
+                    Path(video).unlink(missing_ok=True)
+                verdict.new_on_head(journey, failed)
+                continue
+            journey.files["before_raw"] = str(video)
+            journey.status, journey.detail = NOT_COMPARED, ""
+            shots[journey.name], after[journey.name] = taken, fresh[journey.name]
+        if self.noise and after:
             for journey in todo:
                 if journey.name in after:
                     steps = [Step.from_dict(s) for s in journey.steps]
@@ -431,14 +442,14 @@ class Recorder:
                                              folder / _slug(journey.name) / "base2-raw.mp4",
                                              boot, record=False)
                     noise[journey.name] = again
-        top = STATUS_BAR.get(run.platform, 0.0)
+        top = device.status_bar
         pairs: dict[str, list[tuple[Shots, Shots]]] = {
             name: [(shots.get(name, []), again)] for name, again in noise.items()}
         for journey in todo:
             if journey.name in after:
-                self._compare(journey, shots.get(journey.name, []), after[journey.name], top,
-                              pairs.get(journey.name), folder / _slug(journey.name),
-                              own_only=journey.kind == CONTROL)
+                verdict.compare(journey, shots.get(journey.name, []), after[journey.name],
+                                top, pairs.get(journey.name), folder / _slug(journey.name),
+                                own_only=journey.kind == CONTROL)
         # a change must show again: base and head once more each, for the steps that differ;
         # what differs between recordings of the same build (an engine's pick, an ad) is left out
         suspects = [j for j in todo if j.name in after and j.differ]
@@ -447,15 +458,14 @@ class Recorder:
             for journey in suspects:
                 name = journey.name
                 base3, head2 = more[name]
-                pairs[name] = [*pairs.get(name, []), (shots[name], base3), (after[name], head2)]
-                _clear(journey)
-                self._compare(journey, shots[name], after[name], top, pairs[name],
-                              folder / _slug(name), own_only=journey.kind == CONTROL)
-        for journey in todo:
-            if journey.kind == CONTROL and journey.status == CHANGED:
-                journey.status = UNEXPECTED
+                pairs[name] = [*pairs.get(name, []), (shots[name], base3)]
+                verdict.clear(journey)
+                verdict.compare(journey, shots[name], after[name], top, pairs[name],
+                                folder / _slug(name), own_only=journey.kind == CONTROL,
+                                head_noise=[(after[name], head2)])
+        verdict.raise_alarms(todo)
 
-    def _again(self, run: Run, device: "Device", runner: Runner, folder: Path,
+    def _again(self, run: Run, device: Device, runner: Runner, folder: Path,
                journeys: list[Journey], boot: float,
                head_apk: Path) -> dict[str, tuple[Shots, Shots]]:
         """Record each journey once more on base (still installed) and on head, without
@@ -483,7 +493,7 @@ class Recorder:
             j.name not in saved or j.name in self.broken or j.name in shaky)) or 1
         return max(MIN_STEPS, min(MAX_STEPS, self.budget[0] // searches))
 
-    def _path(self, run: Run, journey: Journey, device: "Device", runner: Runner,
+    def _path(self, run: Run, journey: Journey, device: Device, runner: Runner,
               strings: dict[str, str], folder: Path | None = None, side: str = "",
               moves: int = MAX_STEPS) -> Found:
         if journey.how == "launch":
@@ -506,20 +516,17 @@ class Recorder:
             self.log(f"{journey.name}: needs sign-in (found earlier)")
             return Found(None, "remembered", f"{why} (found in an earlier run)",
                          needs_sign_in=True)
-        if run.platform == "ios":
-            return Found(None, "", "finding a path on iOS needs taps, which wait for "
-                         "journey-walker's iOS driver; save one with `thennow path`")
-        exts = (".kt",) if run.platform == "android" else (".swift",)
         files = [journey.file] if journey.file else []
         goal = Goal(journey.name, journey.kind, journey.file,
-                    texts(self.code, files + related_files(self.code, journey.name, exts),
-                          strings), journey.chain, journey.openers)
+                    words.shown(self.code, files + words.files_named(self.code, journey.name),
+                                strings), journey.chain, journey.openers,
+                    route=[str(t["words"]) for t in journey.route])
         # start on the nearest screen that opens it whose saved path still works
         lead: list[Step] = []
 
         def start() -> None:
             nonlocal lead
-            lead, goal.start = [], ""
+            lead, goal.start, goal.done = [], "", 0
             paths = self.ws.saved_paths().get(run.app, {})   # one found just now counts
             near = sorted((len(paths[o]), o) for o in journey.openers
                           if o in paths and o not in self.broken)
@@ -531,6 +538,8 @@ class Recorder:
                     return
                 self.log(f"{journey.name}: could not start on {opener} ({failed})")
             launch()
+            lead = runner.follow(journey.route)
+            goal.done = len(lead)
 
         if self.budget[0] <= 0:      # nothing to search with: skip the launches too
             self.log(f"{journey.name}: not reached (the run's model budget is used up)")
@@ -541,7 +550,7 @@ class Recorder:
                  + f", up to {moves} moves")
         found = Explorer(self.llm, runner, self.budget).find(goal, start, moves)
         if found.steps is not None:
-            found.steps = lead + found.steps
+            found.steps = [*lead, *found.steps]
         if folder is not None:
             log = folder / _slug(journey.name) / f"explore-{side or 'run'}.json"
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -579,7 +588,7 @@ class Recorder:
         return ""
 
     @staticmethod
-    def _take(device: "Device", runner: Runner, app: str, steps: list[Step],
+    def _take(device: Device, runner: Runner, app: str, steps: list[Step],
               dest: Path, boot: float = 0.0, record: bool = True
               ) -> tuple[Path | None, list[tuple[bytes, bool]], str]:
         """Record one journey: launch from fresh, every step, a screenshot after each, and
@@ -612,71 +621,6 @@ class Recorder:
         return video, shots, failed
 
     @staticmethod
-    def _compare(journey: Journey, before: list[tuple[bytes, bool]],
-                 after: list[tuple[bytes, bool]], skip_top: float = 0.0,
-                 noise: list[tuple[Shots, Shots]] | None = None,
-                 here: Path | None = None, own_only: bool = False) -> None:
-        """Compare the screenshots step by step, as boxes around what differs. A step whose
-        screen never stopped moving on either build (an animation that loops) is left out:
-        pixels cannot judge it. `noise`: pairs of recordings of the same build; the blocks
-        that differ within any pair are left out, and a step where most of the screen
-        changes by itself is left out too. `here`: where to draw the boxes. `own_only`: judge
-        the last screenshot only, the screen the journey goes to; the ones before it show
-        the screens on the way (often the launch screen), which the change may touch. A
-        control screen is judged this way: what differs on the way is kept, not judged."""
-        if not before or len(before) != len(after):
-            journey.status = NOT_COMPARED
-            journey.detail = "the two runs took different numbers of screenshots"
-            return
-        pairs = list(zip(before, after, strict=True))
-        journey.moving = [n for n, ((_, sa), (_, sb)) in enumerate(pairs) if not (sa and sb)]
-        try:
-            for n, ((a, _), (b, _)) in enumerate(pairs):
-                if n in journey.moving or a == b:
-                    continue
-                g = regions.grid(a, b)
-                ignore: set[int] = set()
-                for one, two in noise or []:
-                    if n < min(len(one), len(two)) and one[n][0] != two[n][0]:
-                        ignore |= regions.mask(regions.grid(one[n][0], two[n][0]))
-                if ignore:
-                    journey.masked[str(n)] = round(regions.share(ignore, g), 3)
-                    if regions.share(ignore, g) > regions.NOISY:
-                        journey.noisy.append(n)
-                        continue
-                found = regions.boxes(g, skip_top, ignore)
-                if found:
-                    journey.differ.append(n)
-                    journey.boxes[str(n)] = [list(box) for box in found]
-                    if here is not None and not (own_only and n < len(pairs) - 1):
-                        here.mkdir(parents=True, exist_ok=True)
-                        drawn = regions.draw(b, found, here / f"changes-{n}.png")
-                        journey.files["changes"] = str(drawn)
-        except (ValueError, SetupError) as err:
-            journey.status, journey.detail = NOT_COMPARED, str(err)
-            return
-        journey.shots = len(pairs)
-        last = len(pairs) - 1
-        if own_only:
-            journey.on_the_way = [n for n in journey.differ if n < last]
-            journey.differ = [n for n in journey.differ if n == last]
-        if journey.differ:
-            journey.status = CHANGED
-        elif last in journey.moving:
-            journey.status = NOT_COMPARED
-            journey.detail = "the screen kept moving, so its pictures cannot be compared"
-        elif last in journey.noisy:
-            journey.status = NOT_COMPARED
-            journey.detail = ("most of the screen changes by itself between two recordings "
-                              "of the same build, so its pictures cannot be compared")
-        else:
-            journey.status = SAME
-            if journey.on_the_way:
-                steps = ", ".join(str(n) for n in journey.on_the_way)
-                journey.detail = (f"screens on the way to it differ (step {steps}); "
-                                  "only the screen itself is judged")
-
-    @staticmethod
     def _stitch(journey: Journey, folder: Path) -> None:
         raw_b, raw_a = journey.files.get("before_raw"), journey.files.get("after_raw")
         here = folder / _slug(journey.name)
@@ -684,7 +628,11 @@ class Recorder:
             journey.files["after"] = str(media.normalise(Path(raw_a), here / "after.mp4"))
         if raw_b:
             journey.files["before"] = str(media.normalise(Path(raw_b), here / "before.mp4"))
-        if raw_a and raw_b:
+        if raw_a and (not raw_b or journey.status in (SAME, AFTER_ONLY)):
+            # nothing to compare, or nothing changed: the changed app alone tells it
+            journey.files["after_gif"] = str(media.gif(here / "after.mp4",
+                                                        here / "after.gif"))
+        elif raw_a and raw_b:
             media.side_by_side(here / "before.mp4", here / "after.mp4",
                                here / "side-by-side.mp4", here / "side-by-side.gif")
             journey.files["side"] = str(here / "side-by-side.mp4")
@@ -700,9 +648,6 @@ class Recorder:
                                             encoding="utf-8")
 
 
-Device = Emulator | Simulator
-
-
 def openers_first(journeys: list[Journey]) -> list[Journey]:
     """The screen that opens the most of the others goes first: once it is reached, they
     start from it. Counting, not just "opens one", also orders screens that open each
@@ -712,14 +657,9 @@ def openers_first(journeys: list[Journey]) -> list[Journey]:
     return sorted(journeys, key=lambda j: -opens[j.name])
 
 
-def _clear(journey: Journey) -> None:
-    """Forget a comparison, to make it again."""
-    journey.differ, journey.moving, journey.noisy, journey.on_the_way = [], [], [], []
-    journey.boxes, journey.masked = {}, {}
-    journey.files.pop("changes", None)
-
-
 def _why(pick: Pick) -> str:
+    if pick.why:
+        return pick.why
     if pick.relation == "direct":
         return "its own code changed"
     via = pick.chain[0] if pick.chain else "shared code"
@@ -739,21 +679,25 @@ def remove_media(folder: Path) -> None:
             child.unlink(missing_ok=True)
 
 
-# ---- what a run showed, in one word (for `thennow verify`) -----------------------------
-NO_SCREEN = "no screen affected"
-UNVERIFIED = "could not verify"
-
-
-def outcome(run: Run) -> str:
-    """Fail closed: "no visible change" only when a screen the change reaches was compared,
-    and a control that changed outranks everything."""
-    if any(j.status == UNEXPECTED for j in run.journeys):
-        return UNEXPECTED
-    picks = [j for j in run.journeys if j.kind != CONTROL]
-    if not picks:
-        return UNVERIFIED if run.skipped else NO_SCREEN     # picks past the cap: not none
-    if any(j.status in (CHANGED, NEW) for j in picks):
-        return CHANGED
-    if any(j.status == SAME for j in picks):
-        return SAME
-    return UNVERIFIED
+__all__ = [
+    "AFTER",
+    "AFTER_ONLY",
+    "CHANGED",
+    "CONTROL",
+    "CONTROLS",
+    "NEEDS_SIGN_IN",
+    "NEW",
+    "NOT_COMPARED",
+    "NOT_REACHED",
+    "NO_SCREEN",
+    "SAME",
+    "UNEXPECTED",
+    "UNVERIFIED",
+    "Journey",
+    "Recorder",
+    "Run",
+    "openers_first",
+    "outcome",
+    "remove_media",
+    "run_id",
+]

@@ -13,10 +13,20 @@ from journey_core.errors import ConfigError, DeviceError
 from journey_core.screen import Element, Observation
 from journey_core.testing import FakeLLM
 
-from thennow import media, publish, regions
+from thennow import media, publish, regions, verdict
 from thennow.build import xcode
 from thennow.device import ios
-from thennow.reach import MAX_STEPS, MIN_STEPS, Explorer, Goal, Runner, Step, matching, texts
+from thennow.reach import (
+    LOADING_SECONDS,
+    MAX_STEPS,
+    MAX_WAITS,
+    MIN_STEPS,
+    Explorer,
+    Goal,
+    Runner,
+    Step,
+    matching,
+)
 from thennow.report import Pick, PrClass, Report
 from thennow.run import (
     CHANGED,
@@ -134,6 +144,110 @@ def test_steps_survive_a_round_trip() -> None:
 
 
 # ---- the explorer ---------------------------------------------------------------------------
+class SlowPhone(FakePhone):
+    """Tapping Saved shows a spinner with only Back, until `loads_after` seconds pass
+    (never, when None)."""
+
+    def __init__(self, clock: Clock, loads_after: float | None) -> None:
+        super().__init__()
+        self.clock, self.loads_after, self.opened = clock, loads_after, 0.0
+
+    def tap(self, x: int, y: int) -> None:
+        super().tap(x, y)
+        self.opened = self.clock.now
+
+    def elements(self) -> tuple[Element, ...]:
+        loaded = (self.loads_after is not None
+                  and self.clock.now - self.opened >= self.loads_after)
+        if self.screen == "saved" and not loaded:
+            return (Element(0, "android.view.View", desc="Back", clickable=True,
+                            bounds=(0, 0, 100, 100)),)
+        return super().elements()
+
+    def observe(self, screenshot: bool = True) -> Observation:
+        obs = super().observe(screenshot)
+        names = ",".join(e.label for e in self.elements()).encode()
+        return Observation(names if screenshot else b"", obs.elements, "app", obs.size)
+
+
+def move(name: str, element: int = -1) -> dict[str, object]:
+    return {"move": name, "element": element, "needs_sign_in": False, "reason": "-"}
+
+
+def test_a_wait_lets_a_slow_screen_load_and_is_kept_in_the_path() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=12)
+    answers = iter([move("tap", 2), move("wait"), move("done")])
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [10]).find(
+        Goal("Saved"), lambda: None)
+    assert found.steps == [Step("tap", "Saved"), Step("wait")]
+    assert "No saved updates" in llm.requests[2].prompt
+    assert "did not change" not in llm.requests[2].prompt
+
+
+def test_a_screen_that_never_loads_is_told_to_the_model_and_waits_run_out() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    answers = iter([move("tap", 2)] + [move("wait")] * MAX_WAITS + [move("back")]
+                   + [move("give_up")])
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [10]).find(
+        Goal("Saved"), lambda: None, moves=4)
+    assert found.steps is None
+    after = llm.requests[1 + MAX_WAITS].prompt
+    assert f"You waited {LOADING_SECONDS:g} s and the screen did not change." in after
+    assert "No waits left" in after
+    assert "wait" not in llm.requests[1 + MAX_WAITS].schema["properties"]["move"]["enum"]
+    assert "wait" in llm.requests[0].schema["properties"]["move"]["enum"]
+    assert clock.now >= MAX_WAITS * LOADING_SECONDS
+
+
+def test_waits_do_not_use_up_moves() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    answers = iter([move("wait")] * MAX_WAITS + [move("back")] * 5)
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [40]).find(
+        Goal("X"), lambda: None, moves=2)
+    assert found.why == "not reached in 2 moves"
+    assert found.calls == MAX_WAITS + 3
+
+
+def test_a_saved_wait_replays_by_waiting_for_the_screen() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=5)
+    run = Runner(phone, sleep=clock.sleep, clock=clock)
+    run.run(Step("tap", "Saved"))
+    assert [e.label for e in phone.elements()] == ["Back"]
+    run.run(Step.from_dict(Step("wait").to_dict()))
+    assert run.changed
+    assert 5 <= clock.now < LOADING_SECONDS            # it waited for the load, not longer
+    assert [e.label for e in phone.elements()] == ["No saved updates"]
+
+
+def test_a_wait_on_a_screen_that_never_loads_gives_up_at_the_limit() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    run = Runner(phone, sleep=clock.sleep, clock=clock)
+    run.run(Step("tap", "Saved"))
+    run.run(Step("wait"))
+    assert not run.changed
+    assert clock.now == pytest.approx(LOADING_SECONDS, abs=1)
+
+
+def test_a_wait_that_changed_nothing_is_not_kept_in_the_path() -> None:
+    """Saved, it would hold up every replay for the whole wait."""
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    answers = iter([move("tap", 2), move("wait"), move("done")])
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [10]).find(
+        Goal("Saved"), lambda: None)
+    assert found.steps == [Step("tap", "Saved")]
+    assert [t.get("move") for t in found.tried] == ["tap", "wait", "done"]   # but it is logged
+
+
 def test_the_explorer_taps_what_the_model_picks_and_stops_when_done() -> None:
     phone = FakePhone()
     answers = iter([{"move": "tap", "element": 2, "needs_sign_in": False, "reason": "tab"},
@@ -172,16 +286,6 @@ def test_an_empty_budget_asks_nothing() -> None:
     assert not llm.requests
 
 
-def test_texts_reads_literals_and_string_resources(tmp_path: Path) -> None:
-    res = tmp_path / "app/src/main/res/values"
-    res.mkdir(parents=True)
-    (res / "strings.xml").write_text('<resources><string name="empty">No saved updates'
-                                     "</string></resources>")
-    (tmp_path / "Screen.kt").write_text('Text(stringResource(R.string.empty))\n'
-                                        'Text("Browse topics")\nval key = "screen_key"\n')
-    assert texts(tmp_path, ["Screen.kt"]) == ["No saved updates", "Browse topics"]
-
-
 # ---- screenshots ------------------------------------------------------------------------------
 def png(width: int, height: int, pixel: bytes, changed: int = 0) -> bytes:
     rows = b""
@@ -210,7 +314,7 @@ def test_screenshots_match_unless_enough_pixels_differ() -> None:
 
 
 # ---- the comment ------------------------------------------------------------------------------
-def test_the_comment_leads_with_changes_and_folds_the_rest() -> None:
+def test_the_comment_shows_plain_pictures_of_the_change_and_folds_the_rest() -> None:
     run = {"id": "r1", "base": "a" * 40, "head": "b" * 40, "platform": "android",
            "variant": "demoDebug", "pr_class": "direct", "version": "0.1", "seconds": {},
            "journeys": [
@@ -219,15 +323,25 @@ def test_the_comment_leads_with_changes_and_folds_the_rest() -> None:
                {"name": "Saved", "why": "its own code changed", "status": "changed",
                 "differ": [1], "shots": 2, "detail": "",
                 "steps": [{"action": "tap", "label": "Saved"}], "files": {}}]}
-    body = publish.render(run, lambda rel, raw: f"U/{rel}{'?raw' if raw else ''}",
-                          {"Saved/gif": "diff/r1/saved/side-by-side.gif"})
+    places = {f"Saved/{k}": f"diff/r1/saved/{k}.png"
+              for k in ("shot_before", "shot_after")}
+    places |= {"Saved/gif": "diff/r1/saved/side-by-side.gif",
+               "Home/after_gif": "diff/r1/home/after.gif"}
+    body = publish.render(run, lambda rel, raw: f"U/{rel}{'?raw' if raw else ''}", places)
     assert body.startswith(publish.MARKER)
-    assert body.index("**Saved**") < body.index("<details>") < body.index("**Home**")
+    assert "**1 screen changed**" in body
+    assert body.index("#### Saved") < body.index("Look the same (1)") < body.index("#### Home")
+    assert "| Before | After |\n" in body
+    assert body.count("hspace=") == 2                   # the pictures stand apart
+    assert body.index("shot_before.png") < body.index("shot_after.png")
+    assert "changed after step 1" in body
+    assert 'src="U/diff/r1/saved/side-by-side.gif?raw"' in body
+    assert "Watch before and after" in body
+    assert 'src="U/diff/r1/home/after.gif?raw"' in body          # the same: after only
+    assert "tap “Saved”" in body
+    assert "No UI or experience change" not in body
     assert publish.title("BookmarksNavKey") == "Bookmarks"
     assert publish.title("TopicDetailRoute") == "Topic detail"
-    assert "changed (after step 1)" in body
-    assert 'src="U/diff/r1/saved/side-by-side.gif?raw"' in body
-    assert "tap “Saved”" in body
 
 
 # ---- saved paths and the plan ------------------------------------------------------------------
@@ -266,10 +380,23 @@ def test_a_shell_change_records_app_start(tmp_path: Path) -> None:
 
 def test_matching_screenshots_mean_no_visible_change() -> None:
     journey = Journey("Saved")
-    Recorder._compare(journey, [(b"x", True), (b"y", True)], [(b"x", True), (b"y", True)])
+    verdict.compare(journey, [(b"x", True), (b"y", True)], [(b"x", True), (b"y", True)])
     assert journey.status == SAME
     assert journey.shots == 2
     assert journey.differ == []
+
+
+def test_the_two_platforms_of_one_app_keep_their_own_paths(tmp_path: Path) -> None:
+    ws = Workspace(tmp_path / "home", tmp_path)
+    ws.save_path("io.app", "About", [{"action": "tap", "label": "Settings"}])
+    ws.note_sign_in("io.app", "Lists", "wall")
+    ws.on("ios")
+    assert (ws.saved_paths(), ws.needs_sign_in()) == ({}, {})
+    ws.save_path("io.app", "About", [{"action": "tap", "label": "More"}])
+    assert ws.path_failed("io.app", "About") == 1
+    ws.on("android")
+    assert ws.saved_paths()["io.app"]["About"][0]["label"] == "Settings"
+    assert ws.stale() == {}
 
 
 # ---- iOS and links -----------------------------------------------------------------------
@@ -401,7 +528,7 @@ def test_an_unexpected_change_leads_the_comment() -> None:
                {"name": "Search", "kind": "control", "why": "not reached", "steps": [],
                 "status": "no visible change", "detail": "", "files": {}}]}
     body = publish.render(run, lambda rel, raw: rel, {})
-    assert body.index("**Unexpected change:**") < body.index("**Home**") < body.index("**Saved**")
+    assert body.index("**Unexpected change:**") < body.index("#### Home") < body.index("#### Saved")
     assert "expected unchanged: Search (no visible change)" in body
     assert "<details>" not in body
 
@@ -506,7 +633,6 @@ def fake_regions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Any two different screenshots differ in one box; no ffmpeg needed."""
     monkeypatch.setattr(regions, "grid", lambda a, b: (a, b))
     monkeypatch.setattr(regions, "boxes", lambda g, top=0.0, ignore=(): [(0, 0, 10, 10)])
-    monkeypatch.setattr(regions, "draw", lambda png, found, dest: dest)
 
 
 def test_a_control_is_judged_on_its_own_screen_not_the_screens_on_the_way(
@@ -515,18 +641,18 @@ def test_a_control_is_judged_on_its_own_screen_not_the_screens_on_the_way(
     before = [(b"home", True), (b"saved", True)]
     on_the_way = [(b"home, new title", True), (b"saved", True)]   # the launch screen changed
     control = Journey("Saved", CONTROL)
-    Recorder._compare(control, before, on_the_way, here=tmp_path, own_only=True)
+    verdict.compare(control, before, on_the_way, here=tmp_path, own_only=True)
     assert control.status == SAME
     assert control.differ == []
     assert control.on_the_way == [0]
-    assert "changes" not in control.files                 # no "what changed" picture
+    assert "shot_after" not in control.files              # no pictures of a screen on the way
     assert "on the way" in control.detail
     target = Journey("Home")                              # a screen the PR changes: every step
-    Recorder._compare(target, before, on_the_way, here=tmp_path)
+    verdict.compare(target, before, on_the_way, here=tmp_path)
     assert target.status == CHANGED
     assert target.differ == [0]
     itself = Journey("Saved", CONTROL)                    # the control screen itself changed
-    Recorder._compare(itself, before, [(b"home", True), (b"saved, moved", True)],
+    verdict.compare(itself, before, [(b"home", True), (b"saved, moved", True)],
                       here=tmp_path, own_only=True)
     assert itself.status == CHANGED
     assert itself.differ == [1]

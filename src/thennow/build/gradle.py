@@ -108,6 +108,25 @@ def java_home() -> str:
     raise SetupError("no JDK 17 or newer was found: install one, or set JAVA_HOME")
 
 
+def package_of(apk: Path, sdk: Path) -> str:
+    """The application id inside a built APK, read with the SDK's aapt2 (newest first)."""
+    tools = sorted(sdk.glob("build-tools/*/aapt2"), key=lambda p: _version(p.parent.name),
+                   reverse=True)
+    if not tools:
+        raise SetupError("aapt2 was not found in the Android SDK's build-tools: "
+                         "sdkmanager 'build-tools;35.0.0'")
+    out = subprocess.run([str(tools[0]), "dump", "badging", str(apk)], capture_output=True,
+                         text=True, check=False)
+    found = re.search(r"package: name='([^']+)'", out.stdout)
+    if out.returncode != 0 or found is None:
+        raise SetupError(f"{apk} is not an APK aapt2 can read: {out.stderr.strip()[:200]}")
+    return found.group(1)
+
+
+def _version(name: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", name)) or (0,)
+
+
 def build(root: Path, module: str, name: str, sdk: Path, log: Path,
           extra: Sequence[str] = ()) -> Apk:
     """Run `gradlew <module>:assemble<Variant>` in `root` and return the APK. `extra`: more

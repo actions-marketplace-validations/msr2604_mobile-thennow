@@ -19,9 +19,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from journey_core.errors import JourneyError
 from mobile_screen_graph import SetupError
 
 from thennow import __version__, agent, finder, gitio, publish
+from thennow import setup as machine
 from thennow.build.gradle import java_home
 from thennow.device.android import avds, sdk_root, tool
 from thennow.reach import Step
@@ -43,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         return _command(args)
-    except SetupError as err:
+    except (SetupError, JourneyError) as err:
         print(f"thennow: {err}", file=sys.stderr)
         return 2
 
@@ -86,6 +88,10 @@ def _parser() -> argparse.ArgumentParser:
                      help="post on this pull request instead of the one recorded")
     run.add_argument("--keep", action="store_true",
                      help="keep the local videos after a confirmed upload")
+    run.add_argument("--json", type=Path, metavar="FILE",
+                     help="also write a summary here (for CI)")
+    run.add_argument("--fail-on-alarm", action="store_true",
+                     help="exit with 3 when a screen the change should not touch changed")
 
     _agent_commands(commands)
 
@@ -94,6 +100,8 @@ def _parser() -> argparse.ArgumentParser:
         description="Paths are found by the explorer and saved per app and screen. Save one "
                     "by hand when a screen needs a deep link, or to fix a path.")
     path.add_argument("--repo", type=Path, default=Path())
+    path.add_argument("--platform", choices=["android", "ios"], default="android",
+                      help="whose paths (default android)")
     path.add_argument("--app", help="the app's package or bundle id")
     path.add_argument("--screen", help="the screen's name, as `thennow screens` shows it")
     path.add_argument("--open", metavar="URL", help="first open this deep link")
@@ -106,6 +114,10 @@ def _parser() -> argparse.ArgumentParser:
     path.add_argument("--forget", action="store_true", help="remove the saved path")
 
     commands.add_parser("doctor", help="check the tools a run needs")
+    setup = commands.add_parser("setup", help="install what an Android run needs (Mac or "
+                                              "Linux): shows the plan, asks first")
+    setup.add_argument("--yes", action="store_true", help="do not ask (CI)")
+    setup.add_argument("--dry-run", action="store_true", help="only show the plan")
     clean = commands.add_parser("clean", help="remove what thennow keeps in ~/.thennow")
     clean.add_argument("--days", type=int, default=7,
                        help="remove runs older than this (default 7)")
@@ -177,6 +189,8 @@ def _command(args: argparse.Namespace) -> int:
         return 0
     if args.command == "doctor":
         return _doctor()
+    if args.command == "setup":
+        return machine.main(yes=args.yes, dry_run=args.dry_run)
     if args.command == "path":
         return _path(args)
     if args.command == "clean":
@@ -206,6 +220,8 @@ def _verify_argv(args: argparse.Namespace) -> list[str]:
     out += ["--no-noise-check"] if args.no_noise_check else []
     out += [f"--controls={args.controls}"] if args.controls != CONTROLS else []
     out += ["--keep"] if args.keep else []
+    for flag, apk in (("--base-apk", args.base_apk), ("--head-apk", args.head_apk)):
+        out += [flag, str(apk.resolve())] if apk is not None else []
     return out
 
 
@@ -231,6 +247,11 @@ def _record_options(cmd: argparse.ArgumentParser) -> None:
                           "(only screens with a saved path; 0 turns it off)")
     cmd.add_argument("--no-post", action="store_true",
                      help="write a local page instead of posting")
+    cmd.add_argument("--base-apk", type=Path, metavar="FILE",
+                     help="Android: the base app, already built (with --head-apk): "
+                          "nothing is built, so no JDK or build setup is needed")
+    cmd.add_argument("--head-apk", type=Path, metavar="FILE",
+                     help="Android: the changed app, already built (with --base-apk)")
 
 
 def _commits(args: argparse.Namespace, repo: Path) -> tuple[str, str, str]:
@@ -262,8 +283,12 @@ def _run(args: argparse.Namespace) -> int:
     if target is None and not args.no_post:
         print("thennow: no pull request to post on: writing a local page "
               "(give --pr or --comment-on to post)")
-    _record(args, repo, base, head, title, args.pr, target)
-    return 0
+    run, where = _record(args, repo, base, head, title, args.pr, target)
+    result = outcome(run)
+    print(f"result: {result}")
+    _summary(args.json, run, result, args.pr, where, posted=target is not None
+             and not args.no_post)
+    return 3 if args.fail_on_alarm and result == UNEXPECTED else 0
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -278,15 +303,22 @@ def _verify(args: argparse.Namespace) -> int:
     run, where = _record(args, repo, base, head, "", pr, target, local)
     result = outcome(run)
     print(f"result: {result}")
-    if args.json is not None:
-        summary = {"result": result, "base": run.base, "head": run.head, "pr": pr,
-                   "report" if target is None else "comment": where,
-                   "screens": [{"name": j.name, "control": j.kind == CONTROL,
-                                "status": j.status, "detail": j.detail}
-                               for j in run.journeys],
-                   "skipped": run.skipped}
-        args.json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    _summary(args.json, run, result, pr, where, posted=target is not None)
     return {UNEXPECTED: 3, UNVERIFIED: 4}.get(result, 0)
+
+
+def _summary(path: Path | None, run: Run, result: str, pr: int | None, where: str,
+             *, posted: bool) -> None:
+    """A short JSON summary for an agent or a CI job to read."""
+    if path is None:
+        return
+    summary = {"result": result, "base": run.base, "head": run.head, "pr": pr,
+               "comment" if posted else "report": where,
+               "screens": [{"name": j.name, "control": j.kind == CONTROL,
+                            "status": j.status, "detail": j.detail}
+                           for j in run.journeys],
+               "skipped": run.skipped}
+    path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 
 def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: str,
@@ -295,7 +327,7 @@ def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: s
     """Record, then post on `target` or write a local page: the comment's or page's place."""
     recorder = Recorder(finder.HOME, repo, avd=args.avd, setup=args.setup,
                         noise=not args.no_noise_check, controls=args.controls,
-                        build_args=args.build_arg)
+                        build_args=args.build_arg, apks=_apks(args))
     run, folder = recorder.record(base, head, args.platform or "", args.framework or "",
                                   args.subdir, pr, title)
     run.local = local
@@ -316,6 +348,17 @@ def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: s
         remove_media(folder)                # the upload is confirmed (R27)
         print(f"local videos removed; the report stays in {folder}")
     return run, str(url)
+
+
+def _apks(args: argparse.Namespace) -> tuple[Path, Path] | None:
+    base, head = getattr(args, "base_apk", None), getattr(args, "head_apk", None)
+    if base is None and head is None:
+        return None
+    if base is None or head is None:
+        raise SetupError("give both --base-apk and --head-apk, or neither")
+    if args.platform == "ios":
+        raise SetupError("--base-apk and --head-apk are for Android")
+    return base, head
 
 
 def _watch(args: argparse.Namespace, forever: bool,
@@ -391,6 +434,13 @@ def _target(args: argparse.Namespace, repo: Path) -> tuple[str, int] | None:
     return None
 
 
+def _has_java() -> bool:
+    try:
+        return bool(java_home())
+    except (SetupError, OSError):       # none, or no /usr/libexec/java_home (Linux)
+        return False
+
+
 def _doctor() -> int:
     def check(name: str, ok: bool, fix: str) -> bool:
         print(f"  {'ok  ' if ok else 'MISSING'} {name}" + ("" if ok else f": {fix}"))
@@ -413,13 +463,15 @@ def _doctor() -> int:
                       "are saved work without it"))
     print("Android")
     sdk = sdk_root()
-    good.append(check("Android SDK", sdk is not None, "install it, or set ANDROID_HOME"))
+    good.append(check("Android SDK", sdk is not None,
+                      "run `thennow setup`, or set ANDROID_HOME"))
     if sdk is not None:
         good.append(check("adb", tool("adb") is not None, "sdkmanager platform-tools"))
         good.append(check("emulator", tool("emulator") is not None, "sdkmanager emulator"))
         good.append(check("an emulator image (AVD)", bool(avds()),
                           "create one: avdmanager create avd ..."))
-    good.append(check("Java 17 or newer", bool(java_home()), "install a JDK 17"))
+    good.append(check("Java 17 or newer (not needed with --base-apk/--head-apk)", _has_java(),
+                      "install a JDK 17, or run `thennow setup`"))
     print("iOS (optional)")
     xcode_ok = shutil.which("xcrun") is not None and subprocess.run(
         ["xcrun", "simctl", "help"], capture_output=True, check=False).returncode == 0
@@ -433,6 +485,7 @@ def _doctor() -> int:
 
 def _path(args: argparse.Namespace) -> int:
     ws = Workspace(finder.HOME, args.repo.resolve())
+    ws.on(args.platform)
     saved = ws.saved_paths()
     sign_in = ws.needs_sign_in()
     if not (args.app and args.screen):

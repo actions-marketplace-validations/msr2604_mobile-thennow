@@ -94,22 +94,6 @@ def share(blocks: set[int], g: Grid) -> float:
     return len(blocks) / (g.cols * g.rows)
 
 
-def draw(png: bytes, found: list[Box], dest: Path) -> Path:
-    """The screenshot with a red frame around every box."""
-    with tempfile.TemporaryDirectory(prefix="thennow-") as tmp:
-        src = Path(tmp) / "in.png"
-        src.write_bytes(png)
-        width = max(3, media.size(png)[0] // 200)
-        frames = ",".join(f"drawbox=x={x0}:y={y0}:w={x1 - x0}:h={y1 - y0}:color=red:t={width}"
-                          for x0, y0, x1, y1 in found) or "null"
-        done = subprocess.run([media.ffmpeg(), "-y", "-loglevel", "error", "-i", str(src),
-                               "-vf", frames, str(dest)], capture_output=True, text=True,
-                              check=False)
-    if done.returncode:
-        raise ValueError(f"ffmpeg could not draw the boxes: {done.stderr[-200:]}")
-    return dest
-
-
 # ---- helpers -------------------------------------------------------------------------------
 def _groups(hot: set[int], cols: int) -> list[set[int]]:
     """Blocks joined when they are at most GAP blocks apart."""
