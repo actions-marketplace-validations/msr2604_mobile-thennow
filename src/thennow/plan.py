@@ -27,9 +27,10 @@ from pathlib import Path
 from typing import Any
 
 from journey_core.errors import ConfigError
-from journey_core.llm import LLM, ClaudeCodeLLM, Request, ask_with_retry
+from journey_core.llm import LLM, Request, ask_with_retry
 
 from thennow import gitio
+from thennow.claude import Claude
 from thennow.report import Pick, PrClass, Report
 from thennow.surfaces import SCREEN
 
@@ -85,7 +86,7 @@ class Reading:
     cut: bool = False            # the diff was too long to show whole
 
 
-class CodeLLM(ClaudeCodeLLM):
+class CodeLLM(Claude):
     """Claude with read-only tools, in the folder `root` and nowhere else."""
 
     def __init__(self, model: str, root: Path,

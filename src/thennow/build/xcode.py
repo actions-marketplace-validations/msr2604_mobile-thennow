@@ -16,6 +16,8 @@ from pathlib import Path
 
 from mobile_screen_graph import SetupError
 
+from thennow.build.env import environment
+
 BUILD_TIMEOUT = 60 * 60
 _NOT_APP = ("Tests", "Test", "Widget", "Extension", "Stickers", "Intents", "Clip", "Watch",
             "Mocks", "Kit", "Localizations", "Update ", "Performance")
@@ -78,7 +80,8 @@ def build(root: Path, derived: Path, log: Path, name: str = "",
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as out:
         try:
-            done = subprocess.run(cmd, cwd=root, stdout=out, stderr=subprocess.STDOUT,
+            done = subprocess.run(cmd, cwd=root, env=environment(), stdout=out,
+                                  stderr=subprocess.STDOUT,
                                   timeout=BUILD_TIMEOUT, check=False)
         except subprocess.TimeoutExpired:
             raise SetupError(f"the {name} build took longer than {BUILD_TIMEOUT // 60} "

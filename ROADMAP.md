@@ -287,6 +287,46 @@ Reach and alarm fixes from the V3 evals (2026-12-14), for every app:
 - Known: a way through animated first-launch pages is slow (about 98 s a recording on
   Wikipedia, five recordings a screen).
 
+### A run outlives trouble, and touches only its own device (2026-12-15)
+
+- The emulator is always one the run started itself, on a port it picked, checked by name
+  before anything is sent to it. No adb command goes out without that name, so a phone on the
+  cable or another tool's emulator cannot be hit, also when the emulator never comes up.
+- It runs read-only: settings and apps a run changes are thrown away with it, and the AVD
+  stays as its owner left it. Default AVD: `thennow`, else the first one not open already.
+- "Not on screen" (`StepFailed`, a finding about the app) is told apart from trouble with the
+  device. Trouble gets one more try; then that screen is "not compared", with the reason, and
+  the run goes on. Two things lost in a row and the device is taken for gone.
+- A difference that could not be recorded again is neither a change nor an alarm.
+- The report is saved before the videos are made. A missing video, a failed cleanup or a
+  post that GitHub refuses costs only itself.
+- Why an emulator did not start is said (already open, no disk space).
+- Checked for real: the emulator killed in the middle of a run gives a saved report with its
+  videos one second later, "could not verify", and nothing left running or in the temporary
+  folder. A setting and a file written in one run are gone in the next.
+
+### The Action, made to work on GitHub's machines (2026-12-15)
+
+Checked against the runner image's own scripts and the action versions of today; its scripts
+are run in the tests with stand-in tools. **Not yet run on GitHub.**
+
+- The emulator is made where the emulator tool looks (GitHub's Linux sets XDG_CONFIG_HOME,
+  which only avdmanager follows), and `thennow setup` fails at once when it cannot be seen.
+- The token `claude setup-token` makes is accepted (`claude.py`); an API key still is not.
+- Less is installed: no JDK (the machine has them; the project's own choice stays), thennow
+  in an environment of its own, Claude Code pinned and apart.
+- Pull requests from forks are recorded and not posted. `pull_request_target` is refused
+  unless the APKs are given. Builds run without the GitHub token and the way to Claude.
+- Builds and directions are kept for the next push of the same pull request, also after a
+  failed run. GitHub does not share them between pull requests.
+- The media branch keeps the last run of each pull request. Only thennow's own comment is
+  updated, never another's that starts with its marker.
+- `examples/hello` is a two-screen app to try it on; `try-action.yml` does that on pull requests
+  that touch it, and `ci.yml` runs the checks on Python 3.12.
+- Found on the way: every Android run waited 90 s for a home screen that was already there
+  (`dumpsys window windows` no longer names the window in front). Start of the device: 97 s
+  to 5 s. With given APKs the sample app takes 94 s in all.
+
 ## V4: Team memory
 
 - Shared cache of saved paths and noise masks, in storage the team owns

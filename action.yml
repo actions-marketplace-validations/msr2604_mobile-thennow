@@ -15,7 +15,9 @@ inputs:
     description: The pull request's app, already built by an earlier step (with base-apk).
     default: ""
   setup:
-    description: When thennow builds, a command that prepares a fresh copy of the project for building.
+    description: >-
+      When thennow builds, a command that prepares a fresh copy of the project. The copy holds
+      only what is in git: files an earlier step wrote must be put there by this command.
     default: ""
   build-args:
     description: When thennow builds, more arguments for the build tool, one per line.
@@ -25,9 +27,9 @@ inputs:
     default: ""
   claude-token:
     description: >-
-      A Claude Code token (run `claude setup-token` once, store it as a secret). The AI uses it
-      to find screens no earlier run saved directions for. Without it, only saved directions
-      are used.
+      A Claude Code token (run `claude setup-token` once, store it as a secret). Claude reads
+      the change and plans what to record. Without it only the app's first screen, and screens
+      with saved directions, are reached.
     default: ""
   controls:
     description: Also replay this many screens the change should not touch, as an alarm. 0 turns it off.
@@ -44,47 +46,55 @@ inputs:
 
 outputs:
   result:
-    description: "changed, no visible change, unexpected change, or could not verify"
+    description: "changed, no visible change, no screen affected, unexpected change, or could not verify"
     value: ${{ steps.run.outputs.result }}
 
 runs:
   using: composite
   steps:
     - name: Check the runner
+      id: check
       shell: bash
       env:
         PR: ${{ github.event.pull_request.number }}
+        EVENT: ${{ github.event_name }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        POST: ${{ inputs.post }}
         BASE_APK: ${{ inputs.base-apk }}
         HEAD_APK: ${{ inputs.head-apk }}
       run: |
-        if [ "$RUNNER_OS" != "Linux" ]; then
-          echo "::error::thennow's action runs Android on Linux runners (runs-on: ubuntu-latest)"; exit 1
+        stop() { echo "::error::$1"; exit 1; }
+        [ "$RUNNER_OS" = "Linux" ] && [ "$RUNNER_ARCH" = "X64" ] ||
+          stop "thennow's action runs Android on 64-bit Intel Linux runners (runs-on: ubuntu-latest)"
+        [ -n "$PR" ] || stop "thennow's action runs on pull_request events"
+        if [ -n "$BASE_APK$HEAD_APK" ]; then
+          [ -n "$BASE_APK" ] && [ -n "$HEAD_APK" ] || stop "give both base-apk and head-apk, or neither"
+        elif [ "$EVENT" = "pull_request_target" ]; then
+          # this event hands a stranger's pull request the repository's secrets
+          stop "with pull_request_target thennow does not build the pull request's code: build the APKs in a job without secrets and give them as base-apk and head-apk"
         fi
-        if [ -z "$PR" ]; then
-          echo "::error::thennow's action runs on pull_request events"; exit 1
+        [ "$(git -C "$GITHUB_WORKSPACE" rev-parse --is-shallow-repository)" = "false" ] ||
+          stop "check out the full history first: actions/checkout with fetch-depth: 0"
+        if [ "$POST" = "true" ] && [ "$EVENT" = "pull_request" ] && [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+          echo "::notice::a pull request from a fork gets a read-only token: thennow keeps its report as an artifact and does not comment"
+          POST=false
         fi
-        if { [ -n "$BASE_APK" ] && [ -z "$HEAD_APK" ]; } || { [ -z "$BASE_APK" ] && [ -n "$HEAD_APK" ]; }; then
-          echo "::error::give both base-apk and head-apk, or neither"; exit 1
-        fi
-        if [ "$(git -C "$GITHUB_WORKSPACE" rev-parse --is-shallow-repository)" != "false" ]; then
-          echo "::error::check out the full history first: actions/checkout with fetch-depth: 0"; exit 1
-        fi
-        echo "THENNOW_SDK=${ANDROID_HOME:-$HOME/Android/Sdk}" >> "$GITHUB_ENV"   # for the cache step
+        echo "post=$POST" >> "$GITHUB_OUTPUT"
 
-    - uses: actions/setup-python@v5
+    # thennow's own Python: the job's `python` stays what it was
+    - uses: actions/setup-python@v7
+      id: python
       with:
         python-version: "3.12"
+        update-environment: false
 
     - name: Install thennow
       shell: bash
-      run: python -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
-
-    - name: Install a JDK (only when thennow builds)
-      if: inputs.base-apk == ''
-      uses: actions/setup-java@v4
-      with:
-        distribution: temurin
-        java-version: "17"
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+      run: |
+        "$PYTHON" -m venv "$RUNNER_TEMP/thennow-venv"
+        "$RUNNER_TEMP/thennow-venv/bin/python" -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
 
     - name: Let the emulator use hardware speed-up (KVM)
       shell: bash
@@ -98,41 +108,43 @@ runs:
       shell: bash
       run: command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
 
-    - name: Keep the directions to screens between runs
-      uses: actions/cache@v4
+    # GitHub keeps a pull request's cache to itself: this helps its next push, not other
+    # pull requests
+    - name: Bring back this pull request's builds and directions
+      uses: actions/cache/restore@v6
       with:
-        path: ~/.thennow/cache/paths
-        key: thennow-paths-${{ github.repository }}-${{ github.run_id }}
-        restore-keys: thennow-paths-${{ github.repository }}-
-
-    - name: Keep the emulator image between runs
-      uses: actions/cache@v4
-      with:
-        path: ${{ env.THENNOW_SDK }}/system-images
-        key: thennow-image-${{ runner.arch }}-android-34
+        path: ~/.thennow/cache
+        key: thennow-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: thennow-${{ github.event.pull_request.number }}-
 
     - name: Prepare the emulator
       shell: bash
-      run: thennow setup --yes
+      run: |
+        echo "::group::thennow setup"
+        "$RUNNER_TEMP/thennow-venv/bin/thennow" setup --yes
+        echo "::endgroup::"
 
-    - name: Sign in Claude Code (optional)
+    - name: Install Claude Code
+      if: inputs.claude-token != ''
+      shell: bash
+      run: npm install --global --silent --prefix "$RUNNER_TEMP/thennow-claude-code" @anthropic-ai/claude-code@2.1.346
+
+    - name: Sign in Claude Code
       if: inputs.claude-token != ''
       shell: bash
       env:
         THENNOW_CLAUDE_AUTH: ${{ inputs.claude-token }}
       run: |
-        npm install -g --silent @anthropic-ai/claude-code
-        exe="$(command -v claude)"
-        # thennow passes no secrets to the model call, so the token reaches only Claude Code,
-        # through this wrapper, from a file only this job can read.
+        # thennow keeps secrets out of the model call, so the token goes to Claude Code alone,
+        # through this wrapper. Other code of this job runs as the same user and could read the
+        # file: see "Who can see the tokens" in docs/use/github-actions.md.
         umask 077
         printf '%s' "$THENNOW_CLAUDE_AUTH" > "$RUNNER_TEMP/thennow-claude-auth"
         cat > "$RUNNER_TEMP/thennow-claude" <<EOF
         #!/bin/sh
-        CLAUDE_CODE_OAUTH_TOKEN="\$(cat "$RUNNER_TEMP/thennow-claude-auth")" exec "$exe" "\$@"
+        CLAUDE_CODE_OAUTH_TOKEN="\$(cat "$RUNNER_TEMP/thennow-claude-auth")" exec "$RUNNER_TEMP/thennow-claude-code/bin/claude" "\$@"
         EOF
         chmod 700 "$RUNNER_TEMP/thennow-claude"
-        echo "JOURNEY_CLAUDE=$RUNNER_TEMP/thennow-claude" >> "$GITHUB_ENV"
 
     - name: Record before and after
       id: run
@@ -147,36 +159,49 @@ runs:
         BUILD_ARGS: ${{ inputs.build-args }}
         SUBDIR: ${{ inputs.subdir }}
         CONTROLS: ${{ inputs.controls }}
-        POST: ${{ inputs.post }}
+        POST: ${{ steps.check.outputs.post }}
         FAIL: ${{ inputs.fail-on-alarm }}
       run: |
+        if [ -x "$RUNNER_TEMP/thennow-claude" ]; then export JOURNEY_CLAUDE="$RUNNER_TEMP/thennow-claude"; fi
         args=(run --pr "$PR" --platform android --controls "$CONTROLS" --json "$RUNNER_TEMP/thennow.json")
-        [ -n "$BASE_APK" ] && args+=(--base-apk "$BASE_APK" --head-apk "$HEAD_APK")
-        [ -n "$SETUP" ] && args+=(--setup "$SETUP")
-        [ -n "$SUBDIR" ] && args+=(--subdir "$SUBDIR")
-        while IFS= read -r a; do [ -n "$a" ] && args+=("--build-arg=$a"); done <<< "$BUILD_ARGS"
-        [ "$POST" = "true" ] || args+=(--no-post)
-        [ "$FAIL" = "true" ] && args+=(--fail-on-alarm)
-        [ "$POST" = "true" ] && args+=(--keep)
-        set +e
-        thennow "${args[@]}"
-        code=$?
-        set -e
-        result="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"])' \
+        if [ -n "$BASE_APK" ]; then args+=(--base-apk "$BASE_APK" --head-apk "$HEAD_APK"); fi
+        if [ -n "$SETUP" ]; then args+=(--setup "$SETUP"); fi
+        if [ -n "$SUBDIR" ]; then args+=(--subdir "$SUBDIR"); fi
+        while IFS= read -r a; do if [ -n "$a" ]; then args+=("--build-arg=$a"); fi; done <<< "$BUILD_ARGS"
+        if [ "$POST" = "true" ]; then args+=(--keep); else args+=(--no-post); fi
+        if [ "$FAIL" = "true" ]; then args+=(--fail-on-alarm); fi
+        code=0
+        "$RUNNER_TEMP/thennow-venv/bin/thennow" "${args[@]}" || code=$?
+        result="$("$RUNNER_TEMP/thennow-venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"])' \
           "$RUNNER_TEMP/thennow.json" 2>/dev/null || echo "could not verify")"
         echo "result=$result" >> "$GITHUB_OUTPUT"
-        exit $code
+        exit "$code"
+
+    - name: Forget the Claude token
+      if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/thennow-claude-auth" "$RUNNER_TEMP/thennow-claude"
 
     - name: Keep the report
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
-        name: thennow-report
+        name: thennow-report-${{ github.job }}
         path: ~/.thennow/runs
         retention-days: 7
         if-no-files-found: ignore
+        include-hidden-files: true
+        overwrite: true
 
-    - name: Forget the Claude token
-      if: always() && inputs.claude-token != ''
+    - name: Drop builds no longer used
+      if: always()
       shell: bash
-      run: rm -f "$RUNNER_TEMP/thennow-claude-auth" "$RUNNER_TEMP/thennow-claude"
+      run: if [ -d ~/.thennow/cache/builds ]; then find ~/.thennow/cache/builds -type f -mtime +2 -delete; fi
+
+    # also after a failed run: what it built and learned is as good
+    - name: Keep this pull request's builds and directions
+      if: always() && steps.run.outcome != 'skipped'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.thennow/cache
+        key: thennow-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}

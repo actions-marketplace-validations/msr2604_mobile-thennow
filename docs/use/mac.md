@@ -43,7 +43,8 @@ thennow run --pr 123 --base-apk base.apk --head-apk head.apk
 
 ## Good to know
 
-- The emulator runs hidden; you will not see a window.
+- thennow starts its own hidden emulator. It never touches a phone on the cable or an
+  emulator you have open, and it changes nothing in the emulator it starts from.
 - A run takes about 10 to 20 minutes. Builds and directions are cached, so the next run
   of the same app is faster.
 - iOS apps work the same way on a Mac with Xcode: `thennow run --pr 123 --platform ios`. It

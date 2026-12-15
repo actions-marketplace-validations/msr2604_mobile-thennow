@@ -9,7 +9,7 @@ import pytest
 
 from thennow import regions, verdict
 from thennow.reach import Found
-from thennow.run import CHANGED, NOT_COMPARED, SAME, Journey, Recorder
+from thennow.run import CHANGED, NOT_COMPARED, SAME, Journey, Recorder, Take
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -118,9 +118,9 @@ def _run_with(tmp_path: Path, pictures: list[bytes]) -> tuple[Journey, list[str]
 
     device = Device()
 
-    def take(*_a: object, **_k: object) -> tuple[None, list[tuple[bytes, bool]], str]:
+    def take(*_a: object, **_k: object) -> Take:
         order.append(device.installed)
-        return None, [(pictures[len(order) - 1], True)], ""
+        return Take(None, [(pictures[len(order) - 1], True)])
 
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     rec._take = take                                              # type: ignore[method-assign]

@@ -8,6 +8,7 @@ needs no sign-in (R13); `thennow.yml` can name another.
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from collections.abc import Sequence
@@ -15,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mobile_screen_graph import SetupError
+
+from thennow.build.env import environment
 
 _APP_PLUGIN = re.compile(r"(?:com\.android\.application|[\w.]*android[.-]application)\b"
                          r"(?![.-](?:compose|flavors|jacoco|firebase))")
@@ -97,14 +100,24 @@ def flavors(script: str) -> tuple[list[str], str]:
     return names, default
 
 
+_MAC_JAVA = "/usr/libexec/java_home"
+
+
 def java_home() -> str:
+    """The JDK to build with: the one the user names, else one that is installed."""
     if os.environ.get("JAVA_HOME"):
         return os.environ["JAVA_HOME"]
-    for version in ("17", "21", "17+"):
-        done = subprocess.run(["/usr/libexec/java_home", "-v", version], capture_output=True,
-                              text=True, check=False)
-        if done.returncode == 0 and done.stdout.strip():
-            return done.stdout.strip()
+    if Path(_MAC_JAVA).exists():
+        for version in ("17", "21", "17+"):
+            done = subprocess.run([_MAC_JAVA, "-v", version], capture_output=True, text=True,
+                                  check=False)
+            if done.returncode == 0 and done.stdout.strip():
+                return done.stdout.strip()
+    else:
+        java = shutil.which("java")           # Linux: the JDK the `java` on PATH is in
+        home = Path(java).resolve().parent.parent if java else None
+        if home is not None and (home / "bin" / "javac").exists():
+            return str(home)
     raise SetupError("no JDK 17 or newer was found: install one, or set JAVA_HOME")
 
 
@@ -135,7 +148,7 @@ def build(root: Path, module: str, name: str, sdk: Path, log: Path,
     if not gradlew.exists():
         raise SetupError("the project has no Gradle wrapper (gradlew)")
     task = f"{module}:assemble{name[:1].upper()}{name[1:]}"
-    env = {**os.environ, "ANDROID_HOME": str(sdk), "JAVA_HOME": java_home()}
+    env = {**environment(), "ANDROID_HOME": str(sdk), "JAVA_HOME": java_home()}
     started = time.monotonic()
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as out:

@@ -1,5 +1,6 @@
 """`thennow setup` and APKs built elsewhere: no device, no downloads."""
 
+import shutil
 import stat
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -37,7 +38,8 @@ def test_a_new_mac_gets_tools_from_homebrew_and_the_rest_from_sdkmanager() -> No
     steps, problems = plan(Machine("Darwin", True, None, {"brew"}))
     assert not problems
     cmds = [s.cmd for s in steps]
-    assert cmds[0] == ("brew", "install", "ffmpeg", "gh", "openjdk@17")
+    assert cmds.pop(0) == ("brew", "install", "ffmpeg", "gh")
+    assert cmds[0] == ("brew", "install", "--cask", "temurin@17")
     assert cmds[1] == ("brew", "install", "--cask", "android-commandlinetools")
     sdk = Path.home() / "Library/Android/sdk"
     assert cmds[2] == ("sdkmanager", f"--sdk_root={sdk}", "platform-tools", "emulator",
@@ -85,11 +87,56 @@ def test_setup_runs_every_step_on_yes_and_stops_at_a_failure(
         monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(setup, "look", lambda: Machine("Darwin", True, None, {"brew"}))
     ran: list[list[str]] = []
-    assert setup.main(yes=True, runner=record(ran, 0)) == 0
-    assert len(ran) == 4
+    assert setup.main(yes=True, runner=record(ran, 0), seen=lambda: [AVD]) == 0
+    assert len(ran) == 5
     ran.clear()
     assert setup.main(yes=True, runner=record(ran, 1)) == 1
     assert len(ran) == 1
+
+
+def test_an_emulator_that_was_made_out_of_sight_is_not_called_done(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(setup, "look", lambda: Machine("Linux", False, Path("/sdk"), READY,
+                                                       parts(False)))
+    assert setup.main(yes=True, runner=record([], 0), seen=lambda: []) == 1
+    said = capsys.readouterr()
+    assert "does not see it: set ANDROID_AVD_HOME" in said.err
+    assert "Done" not in said.out
+
+
+def test_the_emulator_is_made_where_the_emulator_tool_looks(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's Linux machines set XDG_CONFIG_HOME, which only avdmanager follows."""
+    tool = tmp_path / "avdmanager"
+    tool.write_text(f'#!/bin/sh\nread answer; echo "$ANDROID_AVD_HOME $answer" > {tmp_path}/got\n')
+    tool.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.delenv("ANDROID_AVD_HOME", raising=False)
+    assert setup._run([str(tool)], tmp_path) == 0
+    assert (tmp_path / "got").read_text() == f"{tmp_path}/.android/avd no\n"
+    assert (tmp_path / ".android/avd").is_dir()
+    monkeypatch.setenv("ANDROID_AVD_HOME", str(tmp_path / "mine"))      # the user's word wins
+    setup._run([str(tool)], tmp_path)
+    assert (tmp_path / "got").read_text().startswith(str(tmp_path / "mine"))
+
+
+def test_a_java_command_without_a_jdk_is_not_a_jdk(tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS always has a `java` that only offers to install one."""
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setattr(gradle, "_MAC_JAVA", str(tmp_path / "none"))
+    java = tmp_path / "jdk/bin/java"
+    java.parent.mkdir(parents=True)
+    java.write_text("")
+    monkeypatch.setattr(shutil, "which", lambda _n: str(java))
+    with pytest.raises(SetupError, match="no JDK"):
+        gradle.java_home()
+    monkeypatch.setattr(setup, "java_home", gradle.java_home)
+    assert "java" not in setup.look().have
+    (java.parent / "javac").write_text("")                # Linux, with a real one
+    assert gradle.java_home() == str(java.parent.parent)
+    assert "java" in setup.look().have
 
 
 # ---- APKs built elsewhere --------------------------------------------------------------------

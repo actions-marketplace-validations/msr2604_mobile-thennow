@@ -1,0 +1,28 @@
+# thennow's own action, from this checkout, on the sample app in examples/hello
+name: try the action
+on:
+  pull_request:
+    paths: ["examples/**", "action.yml"]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # the pull request that adds the sample app has nothing to compare it with
+      - id: base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: if git cat-file -e "$BASE:examples/hello/gradlew"; then echo "there=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: ./
+        if: steps.base.outputs.there == 'true'
+        with:
+          subdir: examples/hello
+          claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

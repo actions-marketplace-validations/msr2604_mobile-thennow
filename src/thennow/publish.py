@@ -59,6 +59,9 @@ def upload(run: dict[str, Any], folder: Path, repo: str, work: Path) -> dict[str
     except SetupError:
         git("checkout", "--quiet", "--orphan", BRANCH)
     where = f"pr-{run['pr']}" if run.get("pr") else "diff"
+    if run.get("pr"):
+        # the one comment shows the last run only: earlier ones need not stay on the branch
+        shutil.rmtree(work / where, ignore_errors=True)
     places: dict[str, str] = {}
     for journey in run["journeys"]:
         for key in _MEDIA:
@@ -95,9 +98,11 @@ def comment(run: dict[str, Any], places: dict[str, str], repo: str, pr: int) -> 
     """Create or update the one thennow comment on the PR. Returns its URL once GitHub
     shows the new text."""
     body = render(run, lambda rel, raw: _url(repo, rel, raw), places)
-    found = gitio.run(gh(), "api", "--paginate", f"repos/{repo}/issues/{pr}/comments",
-                      "--jq", f'.[] | select(.body | startswith("{MARKER}")) | .id',
-                      cwd=Path.cwd()).split()
+    # only a comment of one's own: anyone can write one that starts with the marker
+    mine = (f'.comments[] | select(.viewerDidAuthor and (.body | startswith("{MARKER}")))'
+            ' | .url | split("-") | last')
+    found = gitio.run(gh(), "pr", "view", str(pr), "--repo", repo, "--json", "comments",
+                      "--jq", mine, cwd=Path.cwd()).split()
     if found:
         out = gitio.run(gh(), "api", "-X", "PATCH", f"repos/{repo}/issues/comments/{found[0]}",
                         "-f", f"body={body}", "--jq", ".html_url", cwd=Path.cwd())

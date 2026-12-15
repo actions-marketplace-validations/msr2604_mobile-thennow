@@ -1,0 +1,161 @@
+"""The GitHub Action's own scripts, run here as a runner would, with stand-in tools."""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ACTION = (Path(__file__).parent.parent / "action.yml").read_text(encoding="utf-8")
+
+
+def script(name: str) -> str:
+    """The `run: |` text of one step."""
+    step = ACTION.split(f"- name: {name}\n", 1)[1].split("\n    - ", 1)[0]
+    lines = step.split("run: |\n", 1)[1].split("\n")
+    return "\n".join(line[8:] for line in lines if not line or line.startswith(" " * 8))
+
+
+class Runner:
+    def __init__(self, tmp_path: Path) -> None:
+        self.temp, self.tools = tmp_path / "temp", tmp_path / "bin"
+        self.temp.mkdir()
+        self.tools.mkdir()
+        self.output = tmp_path / "output"
+        self.output.write_text("")
+        self.tool("git", 'echo "${SHALLOW:-false}"')
+        self.env = {"PATH": f"{self.tools}:/usr/bin:/bin", "HOME": str(tmp_path),
+                    "RUNNER_TEMP": str(self.temp), "GITHUB_OUTPUT": str(self.output),
+                    "GITHUB_WORKSPACE": str(tmp_path), "GITHUB_REPOSITORY": "me/app",
+                    "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "EVENT": "pull_request",
+                    "HEAD_REPO": "me/app", "PR": "7", "POST": "true", "BASE_APK": "",
+                    "HEAD_APK": "", "SETUP": "", "BUILD_ARGS": "", "SUBDIR": "",
+                    "CONTROLS": "2", "FAIL": "true"}
+
+    def tool(self, name: str, text: str, where: Path | None = None) -> None:
+        path = (where or self.tools) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+
+    def run(self, step: str, **env: str) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
+                               script(step)], env=self.env | env, capture_output=True,
+                              text=True, check=False, cwd=self.temp.parent)
+
+
+@pytest.fixture
+def runner(tmp_path: Path) -> Runner:
+    return Runner(tmp_path)
+
+
+# ---- what is refused, and who may post ---------------------------------------------------------
+@pytest.mark.parametrize(("env", "said"), [
+    ({"RUNNER_OS": "macOS"}, "Linux runners"),
+    ({"RUNNER_ARCH": "ARM64"}, "64-bit Intel"),
+    ({"PR": ""}, "pull_request events"),
+    ({"BASE_APK": "a.apk"}, "both base-apk and head-apk"),
+    ({"HEAD_APK": "a.apk"}, "both base-apk and head-apk"),
+    ({"SHALLOW": "true"}, "fetch-depth: 0"),
+    ({"EVENT": "pull_request_target"}, "without secrets"),
+])
+def test_what_cannot_work_is_refused_before_anything_runs(runner: Runner, env: dict[str, str],
+                                                          said: str) -> None:
+    done = runner.run("Check the runner", **env)
+    assert done.returncode == 1
+    assert done.stdout.startswith("::error::")
+    assert said in done.stdout
+
+
+@pytest.mark.parametrize(("env", "post"), [
+    ({}, "true"),
+    ({"POST": "false"}, "false"),
+    ({"HEAD_REPO": "stranger/app"}, "false"),              # a fork's token cannot write
+    ({"EVENT": "pull_request_target", "HEAD_REPO": "stranger/app", "BASE_APK": "a",
+      "HEAD_APK": "b"}, "true"),                           # this event's token can
+])
+def test_a_fork_is_recorded_but_not_posted(runner: Runner, env: dict[str, str],
+                                           post: str) -> None:
+    done = runner.run("Check the runner", **env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert runner.output.read_text() == f"post={post}\n"
+
+
+# ---- the run ----------------------------------------------------------------------
+def recorded(runner: Runner, code: int, result: str = "", **env: str
+             ) -> tuple[int, list[str], str, str]:
+    """Run the recording step: its exit code, thennow's arguments, its output, and the way
+    to Claude it was given."""
+    venv = runner.temp / "thennow-venv" / "bin"
+    write = f"""echo '{{"result": "{result}"}}' > "$RUNNER_TEMP/thennow.json"\n""" if result else ""
+    runner.tool("thennow", 'for a in "$@"; do echo "$a"; done > "$RUNNER_TEMP/args"\n'
+                           'echo "$JOURNEY_CLAUDE" > "$RUNNER_TEMP/claude"\n'
+                           f"{write}exit {code}", venv)
+    runner.tool("python", 'exec /usr/bin/env python3 "$@"', venv)
+    done = runner.run("Record before and after", PATH=f"{runner.env['PATH']}:"
+                      + os.environ["PATH"], **env)
+    return (done.returncode, (runner.temp / "args").read_text().splitlines(),
+            runner.output.read_text().strip(), (runner.temp / "claude").read_text().strip())
+
+
+def test_the_options_reach_thennow_whole(runner: Runner) -> None:
+    code, args, output, claude = recorded(
+        runner, 0, "changed", SETUP="cp 'a b' c; $(touch owned)", SUBDIR="my app",
+        BUILD_ARGS="-Pname=a b\n\n--offline", CONTROLS="1")
+    assert code == 0
+    assert args == ["run", "--pr", "7", "--platform", "android", "--controls", "1", "--json",
+                    f"{runner.temp}/thennow.json", "--setup", "cp 'a b' c; $(touch owned)",
+                    "--subdir", "my app", "--build-arg=-Pname=a b", "--build-arg=--offline",
+                    "--keep", "--fail-on-alarm"]
+    assert not (runner.temp.parent / "owned").exists()     # passed on, never run by this step
+    assert output == "result=changed"
+    assert claude == ""
+
+
+def test_given_apks_and_no_posting(runner: Runner) -> None:
+    _, args, _, _ = recorded(runner, 0, "changed", BASE_APK="b.apk", HEAD_APK="h.apk",
+                             POST="false", FAIL="false")
+    assert args[-5:] == ["--base-apk", "b.apk", "--head-apk", "h.apk", "--no-post"]
+
+
+@pytest.mark.parametrize(("code", "result", "says"), [
+    (3, "unexpected change", "unexpected change"), (2, "", "could not verify"),
+    (0, "no visible change", "no visible change")])
+def test_the_jobs_end_is_thennows(runner: Runner, code: int, result: str, says: str) -> None:
+    got, _, output, _ = recorded(runner, code, result)
+    assert got == code
+    assert output == f"result={says}"
+
+
+# ---- the token ----------------------------------------------------------------------
+def test_the_token_reaches_claude_code_and_no_one_else(runner: Runner) -> None:
+    runner.tool("claude", 'echo "$CLAUDE_CODE_OAUTH_TOKEN|$*"',
+                runner.temp / "thennow-claude-code" / "bin")
+    done = runner.run("Sign in Claude Code", THENNOW_CLAUDE_AUTH="tok$en 'x'")
+    assert done.returncode == 0
+    assert "tok" not in done.stdout + done.stderr
+    auth = runner.temp / "thennow-claude-auth"
+    assert auth.stat().st_mode & 0o077 == 0
+    wrapper = runner.temp / "thennow-claude"
+    said = subprocess.run([str(wrapper), "-p", "a b"], capture_output=True, text=True,
+                          check=True, env={"PATH": "/usr/bin:/bin"}).stdout
+    assert said == "tok$en 'x'|-p a b\n"
+    assert recorded(runner, 0, "changed")[3] == str(wrapper)
+    assert runner.output.read_text().count("tok") == 0
+
+
+def test_no_input_is_pasted_into_a_script() -> None:
+    """A value pasted in with ${{ }} is code; one passed in the environment is text."""
+    for body in re.findall(r"run: \|\n((?: {8}[^\n]*\n|\n)+)", ACTION):
+        assert "${{" not in body
+    for line in re.findall(r"run: (?!\|)([^\n]*)", ACTION):
+        assert "${{" not in line
+
+
+def test_every_option_is_in_the_guide() -> None:
+    guide = (Path(__file__).parent.parent / "docs/use/github-actions.md").read_text("utf-8")
+    inputs = re.findall(r"^  ([a-z-]+):$", ACTION.split("inputs:")[1].split("outputs:")[0], re.M)
+    assert len(inputs) == 10
+    for name in inputs:
+        assert f"`{name}`" in guide, name

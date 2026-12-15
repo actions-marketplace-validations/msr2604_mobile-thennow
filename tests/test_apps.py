@@ -204,13 +204,14 @@ def test_a_slow_start_is_found_by_looking_not_by_toolkit(
     assert phone.now <= longest
 
 
-def test_the_start_is_measured_on_a_fresh_launch() -> None:
+def test_the_start_is_measured_on_a_fresh_launch(tmp_path: Path) -> None:
     did: list[str] = []
     device = type("D", (), {"fresh": lambda _s, app: did.append(f"fresh {app}"),
                             "launch": lambda _s, app: did.append(f"launch {app}")})()
     for slow, seconds in ((True, run.BOOT_SECONDS), (False, 0.0)):
         runner = type("R", (), {"starts_slowly": lambda _s, _limit, slow=slow: slow})()
-        assert Recorder._boot(device, runner, "pkg") == seconds
+        rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+        assert rec._boot(device, runner, "pkg") == seconds
     assert did == ["fresh pkg", "launch pkg"] * 2
 
 

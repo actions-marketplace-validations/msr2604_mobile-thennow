@@ -198,6 +198,25 @@ def clear(journey: Journey) -> None:
         journey.files.pop(key, None)
 
 
+# ---- when the device fails -------------------------------------------------------------------
+def device_failed(journey: Journey, why: str) -> None:
+    """The device, not the app, failed while this screen was recorded: nothing is known
+    about the screen."""
+    clear(journey)
+    journey.status = NOT_COMPARED
+    journey.detail = f"the device failed while recording it: {why}"
+
+
+def unconfirmed(journey: Journey, why: str) -> None:
+    """A difference that could not be recorded again: it may be something that changes by
+    itself, so it is neither a change nor an alarm. "The same" needs no second look."""
+    if journey.status == CHANGED:
+        clear(journey)
+        journey.status = NOT_COMPARED
+        journey.detail = ("it looks different, but the device failed before it could be "
+                          f"recorded again to make sure: {why}")
+
+
 # ---- what a failure on head means ------------------------------------------------------------
 def head_failed(journey: Journey, failed: str) -> None:
     """A step that worked on base failed on head. On a screen the change reaches that is a

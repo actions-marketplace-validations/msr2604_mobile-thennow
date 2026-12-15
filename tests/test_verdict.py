@@ -10,6 +10,7 @@ from thennow import publish, regions, verdict
 from thennow.reach import Found, Step
 from thennow.report import Pick, PrClass, Report
 from thennow.run import Recorder
+from thennow.run import Take as Recording
 from thennow.verdict import (
     AFTER,
     AFTER_ONLY,
@@ -253,10 +254,10 @@ def recorder(tmp_path: Path, takes: dict[str, list[Take]], journeys: list[Journe
         return (paths or {}).get((journey.name, rest[4]), Found([], "launch"))
 
     def take(_device: object, _runner: object, _app: str, _steps: list[Step], dest: Path,
-             *_a: object, **_k: object) -> Take:
+             *_a: object, **_k: object) -> Recording:
         name = next(j.name for j in journeys if dest.parent.name == j.name.lower())
         order.append(f"{device.installed}:{name}")
-        return takes[name].pop(0)
+        return Recording(*takes[name].pop(0))
 
     rec._take = take                              # type: ignore[method-assign,assignment]
     rec._path = path                              # type: ignore[method-assign,assignment]

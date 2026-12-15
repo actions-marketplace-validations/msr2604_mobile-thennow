@@ -149,7 +149,7 @@ class Simulator:
         self._apps[self.bundle] = app
 
     def uninstall(self, bundle_id: str) -> None:
-        if bundle_id:
+        if bundle_id and self.udid:
             with contextlib.suppress(DeviceError):
                 simctl("uninstall", self.udid, bundle_id, timeout=120)
 

@@ -34,6 +34,7 @@ from pathlib import Path
 from mobile_screen_graph import SetupError
 
 from thennow.build import gradle, xcode
+from thennow.build.env import environment as environment_of_builds
 from thennow.build.gradle import Apk
 
 BUILD_TIMEOUT = 45 * 60
@@ -147,8 +148,8 @@ def environment(flutter: str, sdk: Path | None = None) -> dict[str, str]:
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(json.dumps({"jdk-dir": jdk, "cli-animations": False}, indent=2))
     path = f"{Path(flutter).parent}{os.pathsep}{os.environ.get('PATH', '')}"
-    env = {**os.environ, "JAVA_HOME": jdk, "CI": "true", "XDG_CONFIG_HOME": str(CONFIG),
-           "PATH": path}
+    env = {**environment_of_builds(), "JAVA_HOME": jdk, "CI": "true",
+           "XDG_CONFIG_HOME": str(CONFIG), "PATH": path}
     if sdk is not None:
         env["ANDROID_HOME"] = str(sdk)
     return env

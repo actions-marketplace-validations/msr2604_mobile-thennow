@@ -13,13 +13,16 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
-from journey_core.errors import ConfigError, DeviceError, LLMError
-from journey_core.llm import LLM, ClaudeCodeLLM
+from journey_core.errors import ConfigError, DeviceError, JourneyError, LLMError
+from journey_core.llm import LLM
 from mobile_screen_graph import SetupError
 
 from thennow import apps, finder, media, plan, verdict, words
+from thennow.build.env import environment
+from thennow.claude import Claude
 from thennow.device import Device
 from thennow.reach import (
     MAX_CALLS,
@@ -30,6 +33,7 @@ from thennow.reach import (
     Goal,
     Runner,
     Step,
+    StepFailed,
 )
 from thennow.report import Pick, PrClass, Report
 from thennow.verdict import (
@@ -53,6 +57,7 @@ from thennow.verdict import (
 from thennow.workspace import STALE_RUNS, Workspace
 
 LAUNCH_EXTRA = 10.0       # more seconds the first screen may take to stop moving
+GIVE_UP = 2               # things lost in a row before the device is taken for gone
 BOOT_SECONDS = 20.0       # seconds an app may take to get past its launch screen
 MODEL = os.environ.get("THENNOW_MODEL", "claude-sonnet-5-5")
 _LATER = {"sign_in": "needs sign-in", "internal": "developer screen",
@@ -94,13 +99,15 @@ class Recorder:
         digest = hashlib.sha256("\0".join(self.build_args).encode()).hexdigest()
         self.build_tag = f"-{digest[:8]}" if self.build_args else ""
         self.budget = [MAX_CALLS]             # model calls left in this run
+        self.lost = 0                         # things the device failed on, in a row
+        self.trouble = ""                     # what it said the last time
         self.broken: set[str] = set()         # screens whose saved path failed in this run
         self.code = self.ws.src               # the app's folder in the copy (subdir)
 
     @property
     def llm(self) -> LLM:
         if self._llm is None:
-            self._llm = ClaudeCodeLLM(MODEL, "low")
+            self._llm = Claude(MODEL, "low")
         return self._llm
 
     def record(self, base: str, head: str, platform: str = "", framework: str = "",
@@ -142,16 +149,33 @@ class Recorder:
             self._both(run, device, base_apk, head_apk, folder)
             run.seconds["record"] = round(time.monotonic() - t, 1)
         finally:
-            device.uninstall(run.app)
-            device.shutdown()
+            self._put_away(device, run.app)
+        run.model_calls = MAX_CALLS - self.budget[0]
+        return self._wrap_up(run, folder, started)
+
+    def _wrap_up(self, run: Run, folder: Path, started: float) -> tuple[Run, Path]:
+        """Save what the run found before making its videos, and again with them: a video
+        that cannot be made costs that video and nothing else."""
+        self._save(run, folder)
         t = time.monotonic()
         for journey in run.journeys:
-            self._stitch(journey, folder)
+            run.notes += self._stitch(journey, folder)
         run.seconds["stitch"] = round(time.monotonic() - t, 1)
         run.seconds["total"] = round(time.monotonic() - started, 1)
-        run.model_calls = MAX_CALLS - self.budget[0]
         self._save(run, folder)
         return run, folder
+
+    def _put_away(self, device: Device, app: str) -> None:
+        """Remove the app and stop the device. What goes wrong here is said, never raised:
+        the recordings are already made."""
+        def remove() -> None:
+            device.uninstall(app)
+
+        for job in (remove, device.shutdown):
+            try:
+                job()
+            except (JourneyError, OSError, subprocess.SubprocessError) as err:
+                self.log(f"cleaning up: {err}")
 
     def _after_only(self, run: Run, report: Report, subdir: str, folder: Path,
                     started: float) -> tuple[Run, Path]:
@@ -168,20 +192,20 @@ class Recorder:
         try:
             device.start()
             device.prepare()
-            device.uninstall(run.app)
-            device.install(head_apk)
+            self.lost, self.trouble = 0, ""
+            self._swap(device, run.app, head_apk)
             runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
             boot = self._boot(device, runner, run.app)
-            video, _, _ = self._take(device, runner, run.app, [],
-                                     folder / _slug(journey.name) / "after-raw.mp4", boot)
-            journey.files["after_raw"] = str(video)
+            taken = self._take(device, runner, run.app, [],
+                               folder / _slug(journey.name) / "after-raw.mp4", boot)
+            if taken is None:
+                run.notes.append(f"the app could not be recorded: {self.trouble}")
+            else:
+                _keep(journey, "after_raw", taken.video)
         finally:
-            device.uninstall(run.app)
-            device.shutdown()
-        self._stitch(journey, folder)
-        run.seconds["total"] = round(time.monotonic() - started, 1)
-        self._save(run, folder)
-        return run, folder
+            self._put_away(device, run.app)
+        run.model_calls = MAX_CALLS - self.budget[0]
+        return self._wrap_up(run, folder, started)
 
     # ---- what to record --------------------------------------------------------------
     def _second_reading(self, report: Report, subdir: str) -> None:
@@ -328,79 +352,154 @@ class Recorder:
         if not self.setup:
             return
         done = subprocess.run(["/bin/sh", "-c", self.setup], cwd=src, capture_output=True,
-                              text=True, timeout=1200, check=False, env=env)
+                              text=True, timeout=1200, check=False,
+                              env=env or environment())
         if done.returncode:
             tail = (done.stdout + done.stderr).strip()[-600:]
             raise SetupError(f"the setup command failed: {tail}")
 
     # ---- the device part -----------------------------------------------------------------
-    @staticmethod
-    def _boot(device: Device, runner: Runner, app: str) -> float:
+    def _safely[T](self, what: str, job: Callable[[], T]) -> T | None:
+        """Do one thing on the device, and once more when the device fails (adb that does
+        not answer, a hiccup). None when it fails twice: that one thing is lost, the run
+        goes on, and `trouble` says why. After GIVE_UP things lost in a row the device is
+        taken for gone, and nothing more is tried on it: each try can cost minutes."""
+        for last in (False, True):
+            if self.lost >= GIVE_UP:
+                return None
+            try:
+                done = job()
+            except DeviceError as err:
+                self.trouble = _reason(err)
+                self.log(f"{what}: the device failed ({err})"
+                         + ("" if last else "; trying once more"))
+            else:
+                self.lost = 0
+                return done
+        self.lost += 1
+        if self.lost == GIVE_UP:
+            self.log("the device keeps failing: finishing with what is recorded")
+        return None
+
+    def _swap(self, device: Device, app: str, build: Path) -> bool:
+        """Put `build` on the device in place of the other one. False when the device fails:
+        what is on it is then unknown, so nothing may be recorded."""
+        def job() -> bool:
+            device.uninstall(app)
+            device.install(build)
+            return True
+
+        return self._safely(f"installing {build.name}", job) is not None
+
+    def _boot(self, device: Device, runner: Runner, app: str) -> float:
         """Seconds a recording gives this app to get past its launch screen, found by
         starting it once. The same rule for every toolkit: most apps need none."""
-        device.fresh(app)
-        device.launch(app)
-        return BOOT_SECONDS if runner.starts_slowly(BOOT_SECONDS) else 0.0
+        def job() -> bool:
+            device.fresh(app)
+            device.launch(app)
+            return runner.starts_slowly(BOOT_SECONDS)
+
+        return BOOT_SECONDS if self._safely("starting the app", job) else 0.0
 
     def _both(self, run: Run, device: Device, base_apk: Path, head_apk: Path,
               folder: Path) -> None:
-        todo = [j for j in run.journeys if j.status == NOT_COMPARED]
-        strings = words.table(self.code)
-        shots: dict[str, list[tuple[bytes, bool]]] = {}
-        after: dict[str, list[tuple[bytes, bool]]] = {}
-        device.uninstall(run.app)
-        device.install(base_apk)
-        runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
+        """Every journey on base, then every journey on head, then the comparison. What the
+        device fails on is marked so; the rest goes on."""
+        todo = openers_first([j for j in run.journeys if j.status == NOT_COMPARED])
         self.broken = set()
+        self.lost, self.trouble = 0, ""
+        if not self._swap(device, run.app, base_apk):
+            for journey in todo:
+                verdict.device_failed(journey, self.trouble)
+            return
+        runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
+        strings = words.table(self.code)
         boot = self._boot(device, runner, run.app)
-        todo = openers_first(todo)
+        shots, left = self._on_base(run, device, runner, strings, folder, todo, boot)
+        if left and not self._swap(device, run.app, head_apk):
+            for journey in left:
+                if journey.status == NOT_COMPARED:
+                    verdict.device_failed(journey, self.trouble)
+            return
+        after, fresh = self._on_head(run, device, runner, strings, folder, left, boot)
+        self._finish(run, device, runner, (base_apk, head_apk), folder, left, boot, shots,
+                     after, fresh)
+
+    def _search(self, run: Run, journey: Journey, device: Device, runner: Runner,
+                strings: dict[str, str], folder: Path, side: str,
+                left: list[Journey]) -> Found | None:
+        """The way to a screen; None when the device fails. `left`: the screens still to
+        look for, this one first, which share the model calls."""
+        return self._safely(journey.name, lambda: self._path(
+            run, journey, device, runner, strings, folder, side, self._share(run, left)))
+
+    def _on_base(self, run: Run, device: Device, runner: Runner, strings: dict[str, str],
+                 folder: Path, todo: list[Journey], boot: float
+                 ) -> tuple[dict[str, Shots], list[Journey]]:
+        """Find and record every journey on base. Gives the screenshots, and the journeys to
+        go on with: not those the device failed on."""
+        shots: dict[str, Shots] = {}
+        left = []
         for n, journey in enumerate(todo):
-            found = self._path(run, journey, device, runner, strings, folder, "base",
-                               self._share(run, todo[n:]))
+            found = self._search(run, journey, device, runner, strings, folder, "base", todo[n:])
+            if found is None:
+                verdict.device_failed(journey, self.trouble)
+                continue
             if found.steps is None:
                 journey.status = NEEDS_SIGN_IN if found.needs_sign_in else NOT_REACHED
                 journey.detail = f"on base: {found.why}"
+                left.append(journey)
                 continue
             journey.steps = [s.to_dict() for s in found.steps]
             journey.how = journey.how or found.how
-            video, taken, failed = self._take(device, runner, run.app, found.steps,
-                                              folder / _slug(journey.name) / "before-raw.mp4",
-                                              boot)
-            journey.files["before_raw"] = str(video)
-            shots[journey.name] = taken
-            if failed:
-                journey.status, journey.detail = NOT_REACHED, f"on base, {failed}"
-        device.uninstall(run.app)
-        device.install(head_apk)
+            take = self._take(device, runner, run.app, found.steps,
+                              folder / _slug(journey.name) / "before-raw.mp4", boot)
+            if take is None:
+                verdict.device_failed(journey, self.trouble)
+                continue
+            left.append(journey)
+            _keep(journey, "before_raw", take.video)
+            shots[journey.name] = take.shots
+            if take.failed:
+                journey.status, journey.detail = NOT_REACHED, f"on base, {take.failed}"
+        return shots, left
+
+    def _on_head(self, run: Run, device: Device, runner: Runner, strings: dict[str, str],
+                 folder: Path, todo: list[Journey], boot: float
+                 ) -> tuple[dict[str, Shots], dict[str, Shots]]:
+        """Record every journey on head. Gives the screenshots, and apart those of screens
+        reached on head only so far, which are still to be tried on base."""
+        after: dict[str, Shots] = {}
+        fresh: dict[str, Shots] = {}
         again = [j for j in todo if j.status == NOT_REACHED and j.kind != CONTROL
                  and j.detail.startswith("on base:")]
-        fresh: dict[str, Shots] = {}      # reached on head only, so far: to try on base
         for journey in todo:
             if journey in again:
-                found = self._path(run, journey, device, runner, strings, folder, "head",
-                                   self._share(run, again[again.index(journey):]))
-                if found.steps is None:
-                    continue
+                found = self._search(run, journey, device, runner, strings, folder, "head",
+                                     again[again.index(journey):])
+                if found is None or found.steps is None:
+                    continue              # it stays as base left it: not reached
                 journey.steps = [s.to_dict() for s in found.steps]
                 journey.how = found.how
                 journey.status, journey.detail = NEW, "not reached on the base build"
             elif journey.status != NOT_COMPARED:
                 continue
             steps = [Step.from_dict(s) for s in journey.steps]
-            video, taken, failed = self._take(device, runner, run.app, steps,
-                                              folder / _slug(journey.name) / "after-raw.mp4",
-                                              boot)
-            journey.files["after_raw"] = str(video)
-            if journey.status == NEW and failed:
-                journey.status, journey.detail = NOT_REACHED, f"on head, {failed}"
+            take = self._take(device, runner, run.app, steps,
+                              folder / _slug(journey.name) / "after-raw.mp4", boot)
+            if take is None:
+                verdict.device_failed(journey, self.trouble)
+                continue
+            _keep(journey, "after_raw", take.video)
+            if journey.status == NEW and take.failed:
+                journey.status, journey.detail = NOT_REACHED, f"on head, {take.failed}"
             elif journey.status == NEW:
-                fresh[journey.name] = taken
-            elif failed:
-                verdict.head_failed(journey, failed)
+                fresh[journey.name] = take.shots
+            elif take.failed:
+                verdict.head_failed(journey, take.failed)
             else:
-                after[journey.name] = taken
-        self._finish(run, device, runner, (base_apk, head_apk), folder, todo, boot, shots,
-                     after, fresh)
+                after[journey.name] = take.shots
+        return after, fresh
 
     def _finish(self, run: Run, device: Device, runner: Runner, apks: tuple[Path, Path],
                 folder: Path, todo: list[Journey], boot: float,
@@ -416,32 +515,35 @@ class Recorder:
         the screen called new."""
         fresh = fresh or {}
         noise: dict[str, Shots] = {}
-        if fresh or (self.noise and after):
-            device.uninstall(run.app)
-            device.install(apks[0])
+        base_is_on = bool(fresh or (self.noise and after)) and self._swap(
+            device, run.app, apks[0])
         for journey in todo:
             if journey.name not in fresh:
                 continue
             steps = [Step.from_dict(s) for s in journey.steps]
-            video, taken, failed = self._take(device, runner, run.app, steps,
-                                              folder / _slug(journey.name) / "before-raw.mp4",
-                                              boot)
-            if failed:
-                if video is not None:
-                    Path(video).unlink(missing_ok=True)
-                verdict.new_on_head(journey, failed)
+            take = self._take(device, runner, run.app, steps,
+                              folder / _slug(journey.name) / "before-raw.mp4",
+                              boot) if base_is_on else None
+            if take is None:
+                verdict.device_failed(journey, self.trouble)
                 continue
-            journey.files["before_raw"] = str(video)
+            if take.failed:
+                if take.video is not None:
+                    take.video.unlink(missing_ok=True)
+                verdict.new_on_head(journey, take.failed)
+                continue
+            _keep(journey, "before_raw", take.video)
             journey.status, journey.detail = NOT_COMPARED, ""
-            shots[journey.name], after[journey.name] = taken, fresh[journey.name]
-        if self.noise and after:
+            shots[journey.name], after[journey.name] = take.shots, fresh[journey.name]
+        if self.noise and base_is_on:
             for journey in todo:
                 if journey.name in after:
                     steps = [Step.from_dict(s) for s in journey.steps]
-                    _, again, _ = self._take(device, runner, run.app, steps,
-                                             folder / _slug(journey.name) / "base2-raw.mp4",
-                                             boot, record=False)
-                    noise[journey.name] = again
+                    take = self._take(device, runner, run.app, steps,
+                                      folder / _slug(journey.name) / "base2-raw.mp4",
+                                      boot, record=False)
+                    if take is not None:
+                        noise[journey.name] = take.shots
         top = device.status_bar
         pairs: dict[str, list[tuple[Shots, Shots]]] = {
             name: [(shots.get(name, []), again)] for name, again in noise.items()}
@@ -450,6 +552,8 @@ class Recorder:
                 verdict.compare(journey, shots.get(journey.name, []), after[journey.name],
                                 top, pairs.get(journey.name), folder / _slug(journey.name),
                                 own_only=journey.kind == CONTROL)
+                if self.noise and journey.name not in noise:
+                    verdict.unconfirmed(journey, self.trouble)
         # a change must show again: base and head once more each, for the steps that differ;
         # what differs between recordings of the same build (an engine's pick, an ad) is left out
         suspects = [j for j in todo if j.name in after and j.differ]
@@ -457,6 +561,9 @@ class Recorder:
             more = self._again(run, device, runner, folder, suspects, boot, apks[1])
             for journey in suspects:
                 name = journey.name
+                if name not in more:
+                    verdict.unconfirmed(journey, self.trouble)
+                    continue
                 base3, head2 = more[name]
                 pairs[name] = [*pairs.get(name, []), (shots[name], base3)]
                 verdict.clear(journey)
@@ -469,19 +576,20 @@ class Recorder:
                journeys: list[Journey], boot: float,
                head_apk: Path) -> dict[str, tuple[Shots, Shots]]:
         """Record each journey once more on base (still installed) and on head, without
-        video. A recording whose steps fail gives no pictures."""
+        video. A recording whose steps fail gives no pictures. A journey the device fails
+        on is left out of the answer."""
         got: dict[str, list[Shots]] = {j.name: [] for j in journeys}
         for tag in ("base3", "head2"):
-            if tag == "head2":
-                device.uninstall(run.app)
-                device.install(head_apk)
+            if tag == "head2" and not self._swap(device, run.app, head_apk):
+                return {}
             for journey in journeys:
                 steps = [Step.from_dict(s) for s in journey.steps]
-                _, taken, failed = self._take(device, runner, run.app, steps,
-                                              folder / _slug(journey.name) / f"{tag}-raw.mp4",
-                                              boot, record=False)
-                got[journey.name].append([] if failed else taken)
-        return {name: (two[0], two[1]) for name, two in got.items()}
+                take = self._take(device, runner, run.app, steps,
+                                  folder / _slug(journey.name) / f"{tag}-raw.mp4",
+                                  boot, record=False)
+                if take is not None:
+                    got[journey.name].append([] if take.failed else take.shots)
+        return {name: (two[0], two[1]) for name, two in got.items() if len(two) == 2}
 
     def _share(self, run: Run, left: list[Journey]) -> int:
         """Explorer moves for the next screen: the budget split over the screens still to
@@ -577,7 +685,7 @@ class Recorder:
         try:
             for step in steps:
                 runner.run(step)
-        except DeviceError as err:
+        except StepFailed as err:
             if screen not in self.broken:
                 self.broken.add(screen)
                 if self.ws.path_failed(run.app, screen) >= STALE_RUNS:
@@ -587,19 +695,29 @@ class Recorder:
         self.ws.path_worked(run.app, screen)
         return ""
 
-    @staticmethod
-    def _take(device: Device, runner: Runner, app: str, steps: list[Step],
-              dest: Path, boot: float = 0.0, record: bool = True
-              ) -> tuple[Path | None, list[tuple[bytes, bool]], str]:
+    def _take(self, device: Device, runner: Runner, app: str, steps: list[Step],
+              dest: Path, boot: float = 0.0, record: bool = True) -> "Take | None":
+        """Record one journey, again if the device fails; None when it fails twice."""
+        return self._safely(f"recording {dest.parent.name}", lambda: self._take_once(
+            device, runner, app, steps, dest, boot, record))
+
+    def _take_once(self, device: Device, runner: Runner, app: str, steps: list[Step],
+                   dest: Path, boot: float, record: bool) -> "Take":
         """Record one journey: launch from fresh, every step, a screenshot after each, and
         whether the screen had stopped moving when it was taken. `boot`: seconds a slow
         starting app may stay on its launch screen. `record`: False takes the screenshots
-        only."""
+        only. The verdict rests on the screenshots: a video that cannot be made is gone, not
+        a reason to lose them."""
         device.fresh(app)
         if record:
-            device.start_recording()
+            try:
+                device.start_recording()
+            except DeviceError as err:
+                self.log(f"{dest.parent.name}: no video ({err})")
+                record = False
         failed = ""
-        shots: list[tuple[bytes, bool]] = []
+        shots: Shots = []
+        video: Path | None = None
         try:
             device.launch(app)
             # the first screen that holds still is the launch screen of a slow app
@@ -609,43 +727,77 @@ class Recorder:
             for n, step in enumerate(steps, 1):
                 try:
                     runner.run(step)
-                except DeviceError as err:
+                except StepFailed as err:
                     failed = f"step {n} ({step.says()}): {err}"
                     break
                 shots.append((runner.settle(), runner.settled))
         finally:
-            video = device.stop_recording(dest) if record else None
+            if record:
+                try:
+                    video = device.stop_recording(dest)
+                except DeviceError as err:
+                    self.log(f"{dest.parent.name}: no video ({err})")
         dest.parent.mkdir(parents=True, exist_ok=True)
         for n, (png, _) in enumerate(shots):
             dest.with_name(f"{dest.stem.split('-')[0]}-{n}.png").write_bytes(png)
-        return video, shots, failed
+        return Take(video, shots, failed)
 
     @staticmethod
-    def _stitch(journey: Journey, folder: Path) -> None:
-        raw_b, raw_a = journey.files.get("before_raw"), journey.files.get("after_raw")
+    def _stitch(journey: Journey, folder: Path) -> list[str]:
+        """Make the videos of one journey. What could not be made is returned in words."""
         here = folder / _slug(journey.name)
-        if raw_a:
-            journey.files["after"] = str(media.normalise(Path(raw_a), here / "after.mp4"))
-        if raw_b:
-            journey.files["before"] = str(media.normalise(Path(raw_b), here / "before.mp4"))
-        if raw_a and (not raw_b or journey.status in (SAME, AFTER_ONLY)):
-            # nothing to compare, or nothing changed: the changed app alone tells it
-            journey.files["after_gif"] = str(media.gif(here / "after.mp4",
-                                                        here / "after.gif"))
-        elif raw_a and raw_b:
-            media.side_by_side(here / "before.mp4", here / "after.mp4",
-                               here / "side-by-side.mp4", here / "side-by-side.gif")
-            journey.files["side"] = str(here / "side-by-side.mp4")
-            journey.files["gif"] = str(here / "side-by-side.gif")
-        for key in ("before_raw", "after_raw"):
-            raw = journey.files.pop(key, None)
-            if raw:
-                Path(raw).unlink(missing_ok=True)
+        lost = []
+        for side in ("before", "after"):
+            raw = journey.files.pop(f"{side}_raw", None)
+            if raw is None:
+                continue
+            try:
+                journey.files[side] = str(media.normalise(Path(raw), here / f"{side}.mp4"))
+            except (SetupError, OSError) as err:
+                lost.append(f"the {side} video of {journey.name} could not be made: {err}")
+            Path(raw).unlink(missing_ok=True)
+        before, after = journey.files.get("before"), journey.files.get("after")
+        try:
+            if after and (not before or journey.status in (SAME, AFTER_ONLY)):
+                # nothing to compare, or nothing changed: the changed app alone tells it
+                journey.files["after_gif"] = str(media.gif(Path(after), here / "after.gif"))
+            elif after and before:
+                media.side_by_side(Path(before), Path(after), here / "side-by-side.mp4",
+                                   here / "side-by-side.gif")
+                journey.files["side"] = str(here / "side-by-side.mp4")
+                journey.files["gif"] = str(here / "side-by-side.gif")
+        except (SetupError, OSError) as err:
+            lost.append(f"the video of {journey.name} could not be made: {err}")
+        return lost
 
     @staticmethod
     def _save(run: Run, folder: Path) -> None:
         (folder / "report.json").write_text(json.dumps(run.to_dict(), indent=2) + "\n",
                                             encoding="utf-8")
+
+
+@dataclass(slots=True)
+class Take:
+    """One recording of a journey."""
+
+    video: Path | None            # None: not asked for, or it could not be made
+    shots: Shots
+    failed: str = ""              # the step that does not work in this build, if one does not
+
+
+def _reason(err: DeviceError) -> str:
+    """What went wrong, for the report and the comment: "adb install -r /Users/me/a.apk: adb:
+    device offline" is "device offline". The command, and the paths in it, are this machine's
+    and stay in the log."""
+    said = str(err).rsplit(": ", 1)[-1].strip().rstrip(":")
+    if said.startswith(("adb ", "simctl ", "xcrun ")) or not said:
+        return "it gave no reason"                    # a command that failed without a word
+    return said.replace(str(Path.home()), "~")
+
+
+def _keep(journey: Journey, key: str, video: Path | None) -> None:
+    if video is not None:
+        journey.files[key] = str(video)
 
 
 def openers_first(journeys: list[Journey]) -> list[Journey]:

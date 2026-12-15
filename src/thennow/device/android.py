@@ -8,9 +8,13 @@ screen recording. Only emulators are driven, never a phone.
 
 import contextlib
 import os
+import platform
 import re
 import shutil
+import signal
+import socket
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +27,9 @@ from mobile_screen_graph import SetupError
 BOOT_SECONDS = 240
 _REMOTE_VIDEO = "/sdcard/thennow.mp4"
 _DEMO = "com.android.systemui.demo"
+# a Linux server has no graphics card: draw in software, as it would choose itself on most
+_GPU = ("-gpu", "swiftshader_indirect") if platform.system() == "Linux" else ()
+OWN = "thennow"               # the AVD `thennow setup` makes
 
 
 def sdk_root() -> Path | None:
@@ -55,9 +62,11 @@ def avds() -> list[str]:
 
 
 class Emulator:
-    """One emulator for one run. `start()` uses a running emulator of the same AVD, or
-    starts one headless; an emulator of another AVD may be another tool's and is left
-    alone. `shutdown()` stops only an emulator this object started."""
+    """One emulator for one run: always one this object started, never one that was already
+    running, and never a phone. It runs without a window and read-only: what a run changes
+    (settings, the installed app) is thrown away with it, so the AVD it was started from
+    stays as its owner left it. Every adb command names this emulator, and there is none
+    before it is known to be ours."""
 
     status_bar = 0.035
 
@@ -70,8 +79,8 @@ class Emulator:
         self.adb_exe = exe
         self.avd = avd
         self.serial = ""
-        self.started = False
         self._process: subprocess.Popen[bytes] | None = None
+        self._room: Path | None = None       # its temporary files, and what it prints
         self._recording: subprocess.Popen[bytes] | None = None
         self._sleep = sleep
         self._clock = clock
@@ -79,17 +88,8 @@ class Emulator:
 
     # ---- life ----------------------------------------------------------------------
     def start(self) -> None:
-        if not self.avd:
-            names = avds()
-            if not names:
-                raise SetupError("no emulator image (AVD) was found: create one first")
-            self.avd = names[0]
-        for serial in self._emulators():
-            if self._avd_of(serial) == self.avd:
-                self.serial = serial
-                break
-        else:
-            self._launch()
+        self.avd = choose(avds(), self.avd, {self._avd_of(s) for s in self._emulators()})
+        self._launch()
         self._wait_boot()
 
     def _avd_of(self, serial: str) -> str:
@@ -103,18 +103,33 @@ class Emulator:
     def shutdown(self) -> None:
         self.stop_recording_quietly()
         if self._phone is not None:
-            self._phone.close()
+            with contextlib.suppress(DeviceError):
+                self._phone.close()
             self._phone = None
-        if not self.started:
-            return
-        with contextlib.suppress(DeviceError):
-            self._adb("emu", "kill", timeout=20)
         if self._process is not None:
-            try:
-                self._process.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                self._process.kill()
-        self.started = False
+            asked = False
+            if self.serial:
+                with contextlib.suppress(DeviceError):
+                    self._adb("emu", "kill", timeout=20)
+                    asked = True
+            self._end(self._process, 60 if asked else 0)
+            self._process = None
+        if self._room is not None:
+            shutil.rmtree(self._room, ignore_errors=True)
+            self._room = None
+        self.serial = ""
+
+    @staticmethod
+    def _end(process: subprocess.Popen[bytes], wait: float) -> None:
+        """Let the emulator stop by itself for `wait` seconds, then end it and what it
+        started (it runs in a process group of its own)."""
+        for signal_, seconds in ((None, wait), (signal.SIGTERM, 15), (signal.SIGKILL, 15)):
+            if signal_ is not None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal_)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=seconds)
+                return
 
     def _emulators(self) -> list[str]:
         out = subprocess.run([self.adb_exe, "devices"], capture_output=True, text=True,
@@ -127,29 +142,41 @@ class Emulator:
         if exe is None:
             raise SetupError("the Android emulator was not found: install it with the SDK "
                              "manager, or set ANDROID_HOME")
-        name = self.avd or next(iter(avds()), "")
-        if not name:
-            raise SetupError("no Android virtual device exists: create one "
-                             "(avdmanager create avd, or Android Studio once)")
-        before = set(self._emulators())
-        self._process = subprocess.Popen(
-            [exe, "-avd", name, "-no-window", "-no-audio", "-no-boot-anim",
-             "-no-snapshot-save", "-netdelay", "none", "-netspeed", "full"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.started, self.avd = True, name
+        port = free_port()
+        serial = f"emulator-{port}"
+        # a read-only emulator keeps its changes in temporary files, hundreds of MB that one
+        # that is killed leaves behind: in a folder of this run they go with it
+        self._room = Path(tempfile.mkdtemp(prefix="thennow-emulator-"))
+        with (self._room / "said.txt").open("wb") as said:
+            self._process = subprocess.Popen(
+                [exe, "-avd", self.avd, "-port", str(port), "-read-only", "-no-window",
+                 "-no-audio", "-no-boot-anim", "-no-snapshot-save", "-netdelay", "none",
+                 "-netspeed", "full", *_GPU],
+                stdout=said, stderr=subprocess.STDOUT, start_new_session=True,
+                env=os.environ | {"ANDROID_TMP": str(self._room)})
         deadline = self._clock() + BOOT_SECONDS
         while self._clock() < deadline:
             if self._process.poll() is not None:
-                raise DeviceError(f"the emulator {name} stopped while starting")
-            listed = subprocess.run([self.adb_exe, "devices"], capture_output=True,
-                                    text=True, check=False).stdout
-            new = [line.split()[0] for line in listed.splitlines()[1:]
-                   if line.startswith("emulator-") and line.split()[0] not in before]
-            if new:
-                self.serial = new[0]
+                raise DeviceError(f"the emulator {self.avd} stopped while starting. "
+                                  f"{self._last_words()}")
+            if self._avd_of(serial) == self.avd:     # it answers, and it is the one started
+                self.serial = serial
                 return
             self._sleep(1)
-        raise DeviceError(f"the emulator {name} did not appear in {BOOT_SECONDS} s")
+        raise DeviceError(f"the emulator {self.avd} did not appear in {BOOT_SECONDS} s. "
+                          f"{self._last_words()}")
+
+    def _last_words(self) -> str:
+        """Why the emulator stopped, from what it printed."""
+        if self._room is None:
+            return ""
+        said = (self._room / "said.txt").read_text(encoding="utf-8", errors="ignore")
+        if "-read-only" in said or "Running multiple emulators" in said:
+            return (f"It is already open: close it, or name another with --avd "
+                    f"({', '.join(avds())}).")
+        lines = [line.strip() for line in said.splitlines() if line.strip()]
+        loud = [line for line in lines if re.search(r"error|fatal|panic|fail", line, re.I)]
+        return "It said: " + " / ".join((loud or lines)[-3:])[:400] if lines else ""
 
     def _wait_boot(self) -> None:
         deadline = self._clock() + BOOT_SECONDS
@@ -187,7 +214,8 @@ class Emulator:
         deadline = self._clock() + seconds
         while self._clock() < deadline:
             self._shell("input keyevent KEYCODE_HOME")
-            windows = self._shell("dumpsys window windows | grep -E 'mCurrentFocus|Application "
+            # all of it: `dumpsys window windows` no longer says what is in front
+            windows = self._shell("dumpsys window | grep -E 'mCurrentFocus|Application "
                                   "Not Responding' || true")
             if "Not Responding" in windows or "aerr" in windows:
                 self._shell("input keyevent KEYCODE_ENTER")     # "Wait" has focus
@@ -306,6 +334,9 @@ class Emulator:
 
     # ---- adb ------------------------------------------------------------------------
     def _adb_bytes(self, *args: str, timeout: float = 60) -> bytes:
+        if not self.serial:
+            # without a name adb takes whatever one device is attached: somebody's phone
+            raise DeviceError("no emulator of this run is up")
         return Adb(self.serial, self.adb_exe).run(*args, timeout=timeout)
 
     def _adb(self, *args: str, timeout: float = 60) -> str:
@@ -313,6 +344,34 @@ class Emulator:
 
     def _shell(self, command: str, timeout: float = 30) -> str:
         return self._adb("shell", command, timeout=timeout)
+
+
+def choose(names: list[str], wanted: str, running: set[str]) -> str:
+    """The AVD to start: the one asked for, else thennow's own, else the first that is not
+    open already, else the first."""
+    if wanted:
+        if wanted not in names:
+            raise SetupError(f"there is no emulator named {wanted}; there are: "
+                             f"{', '.join(names) or 'none'}")
+        return wanted
+    if not names:
+        raise SetupError("there is no emulator (AVD) yet: run `thennow setup` to make one")
+    free = [n for n in names if n not in running]
+    return OWN if OWN in free else (free or names)[0]
+
+
+def free_port() -> int:
+    """A port pair for an emulator (an even port and the next one) that nothing holds. adb
+    sees emulators on 5554 to 5682; `emulator-PORT` is then this emulator's name."""
+    for port in range(5554, 5684, 2):
+        try:
+            for taken in (port, port + 1):
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", taken))
+        except OSError:
+            continue
+        return port
+    raise SetupError("every emulator port is taken: close some emulators")
 
 
 def launcher(package: str, listing: str) -> str:

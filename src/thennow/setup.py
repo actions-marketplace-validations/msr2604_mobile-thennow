@@ -24,10 +24,10 @@ from pathlib import Path
 from mobile_screen_graph import SetupError
 
 from thennow.build.gradle import java_home
-from thennow.device.android import avds, sdk_root, tool
+from thennow.device.android import OWN, avds, sdk_root, tool
 
 API = "34"                                  # the system image's Android version
-AVD = "thennow"
+AVD = OWN
 DEVICE = "pixel_6"
 
 
@@ -75,10 +75,13 @@ def plan(m: Machine) -> tuple[list[Step], list[str]]:
         if "brew" not in m.have and (missing or need_sdkmanager):
             problems.append("Homebrew is needed to install the rest: see https://brew.sh")
         else:
-            formula = {"ffmpeg": "ffmpeg", "gh": "gh", "java": "openjdk@17"}
-            if missing:
-                steps.append(Step("tools a run needs: " + ", ".join(missing),
-                                  ("brew", "install", *[formula[t] for t in missing])))
+            tools = [t for t in missing if t != "java"]
+            if tools:
+                steps.append(Step("tools a run needs: " + ", ".join(tools),
+                                  ("brew", "install", *tools)))
+            if "java" in missing:     # the cask, not the formula: builds find it by themselves
+                steps.append(Step("a JDK 17 to build with",
+                                  ("brew", "install", "--cask", "temurin@17")))
             if need_sdkmanager:
                 steps.append(Step("Google's Android command-line tools (sdkmanager)",
                                   ("brew", "install", "--cask", "android-commandlinetools")))
@@ -118,9 +121,8 @@ def look(env: dict[str, str] | None = None) -> Machine:
     try:
         if java_home():
             have.add("java")
-    except (SetupError, OSError):       # no JDK, or no /usr/libexec/java_home on Linux
-        if shutil.which("java"):
-            have.add("java")
+    except SetupError:                  # none a build could use (macOS always has a `java`
+        pass                            # command, which only offers to install one)
     sdk_has: set[str] = set()
     if sdk is not None:
         sdk_has = {p for p, rel in (("platform-tools", "platform-tools/adb"),
@@ -141,7 +143,8 @@ def _sdk_tool(sdk: Path, name: str) -> Path | None:
 
 def main(yes: bool = False, dry_run: bool = False,
          ask: Callable[[str], str] = input,
-         runner: Callable[[Sequence[str]], int] | None = None) -> int:
+         runner: Callable[[Sequence[str]], int] | None = None,
+         seen: Callable[[], list[str]] = avds) -> int:
     m = look()
     steps, problems = plan(m)
     for p in problems:
@@ -164,6 +167,11 @@ def main(yes: bool = False, dry_run: bool = False,
         if run(_resolve(s.cmd, sdk)) != 0:
             print(f"thennow setup: this step failed: {' '.join(s.cmd)}", file=sys.stderr)
             return 1
+    if not m.avds and AVD not in seen():
+        print(f"thennow setup: the emulator {AVD} was made, but the emulator tool does not see "
+              f"it: set ANDROID_AVD_HOME to the folder it is in (usually {_avd_home()})",
+              file=sys.stderr)
+        return 1
     if m.sdk is None:
         print(f"\nAdd this to your shell profile so thennow finds the SDK:\n"
               f"  export ANDROID_HOME={sdk}")
@@ -180,8 +188,15 @@ def _resolve(cmd: tuple[str, ...], sdk: Path) -> list[str]:
     return [exe, *cmd[1:]]
 
 
+def _avd_home() -> Path:
+    return Path(os.environ.get("ANDROID_AVD_HOME") or Path.home() / ".android" / "avd")
+
+
 def _run(cmd: Sequence[str], sdk: Path) -> int:
-    env = {"ANDROID_HOME": str(sdk)} | dict(os.environ)     # avdmanager looks here
+    # avdmanager follows XDG_CONFIG_HOME where the emulator does not (GitHub's Linux machines
+    # set it), and an emulator made there is never found: name the place both use
+    _avd_home().mkdir(parents=True, exist_ok=True)
+    env = {"ANDROID_HOME": str(sdk), "ANDROID_AVD_HOME": str(_avd_home())} | dict(os.environ)
     if cmd and cmd[0].endswith("avdmanager"):
         return subprocess.run(cmd, input="no\n", text=True, env=env, check=False).returncode
     return subprocess.run(cmd, env=env, check=False).returncode

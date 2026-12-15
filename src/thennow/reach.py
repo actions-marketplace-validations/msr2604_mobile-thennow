@@ -60,7 +60,8 @@ class Step:
 
     def says(self) -> str:
         if self.action == "tap":
-            return f"tap “{self.label or self.rid or 'a spot'}”"
+            # one line, whatever the app wrote: GitHub reads commands from a log's lines
+            return f"tap “{' '.join(self.label.split()) or self.rid or 'a spot'}”"
         if self.action == "open":
             return f"open {self.url}"
         return self.action
@@ -89,6 +90,12 @@ class Found:
     needs_sign_in: bool = False
     calls: int = 0
     tried: list[dict[str, Any]] = field(default_factory=list)   # every explorer move
+
+
+class StepFailed(DeviceError):
+    """A step of a path does not work in this app: what it names is not on screen. That says
+    something about the app. Any other DeviceError is trouble with the device (adb does not
+    answer, the emulator stopped) and says nothing about it."""
 
 
 # ---- running steps ---------------------------------------------------------------------
@@ -133,7 +140,7 @@ class Runner:
             return
         if step.action == "open":
             if self._open is None:
-                raise DeviceError("this device cannot open links")
+                raise StepFailed("this device cannot open links")
             self._open(step.url)
             self._confirm_open()
             return
@@ -143,7 +150,7 @@ class Runner:
             self.phone.swipe(w // 2, h * 3 // 4, w // 2, h // 4, 500)
             return
         if step.action != "tap":
-            raise DeviceError(f"unknown step {step.action!r}")
+            raise StepFailed(f"unknown step {step.action!r}")
         if step.point is not None and not (step.label or step.rid):
             self.phone.tap(int(step.point[0] * w), int(step.point[1] * h))
             return
@@ -154,7 +161,7 @@ class Runner:
                 self.phone.tap(*element.center)
                 return
             if self._clock() >= deadline:
-                raise DeviceError(f"{step.says()}: not on screen after {WAIT_SECONDS:g} s")
+                raise StepFailed(f"{step.says()}: not on screen after {WAIT_SECONDS:g} s")
             self._sleep(0.4)
             obs = self.phone.observe(screenshot=False)
 
@@ -169,7 +176,7 @@ class Runner:
             step = Step("tap", str(tap["words"])[:LABEL_CHARS])
             try:
                 self.run(step)
-            except DeviceError:
+            except StepFailed:
                 break
             made.append(step)
         return made
@@ -402,7 +409,7 @@ class Explorer:
             tried[-1]["step"] = step.says()
             try:
                 self.runner.run(step)
-            except DeviceError as err:
+            except StepFailed as err:
                 return gave(str(err))
             stuck = step.action == "wait" and not self.runner.changed
             if step.action == "wait":

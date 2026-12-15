@@ -15,12 +15,13 @@ All of this runs in thennow's own copy of the repository, never in the user's ch
 """
 
 import hashlib
-import os
 import subprocess
 import time
 from pathlib import Path
 
 from mobile_screen_graph import SetupError
+
+from thennow.build.env import environment
 
 INSTALL_TIMEOUT = 20 * 60
 BUNDLE_TIMEOUT = 15 * 60
@@ -139,7 +140,7 @@ def _read(path: Path) -> bytes:
 
 
 def _run(cmd: list[str], cwd: Path, log: Path, timeout: int, what: str) -> None:
-    env = {**os.environ, "CI": "1"}
+    env = {**environment(), "CI": "1"}
     with log.open("a", encoding="utf-8") as out:
         out.write(f"$ {' '.join(cmd)}\n")
         out.flush()

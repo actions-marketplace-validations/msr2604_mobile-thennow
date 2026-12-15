@@ -231,7 +231,8 @@ def _record_options(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--platform", choices=["android", "ios"])
     cmd.add_argument("--framework")
     cmd.add_argument("--subdir", default="")
-    cmd.add_argument("--avd", default="", help="the emulator to use (default: the first one)")
+    cmd.add_argument("--avd", default="", help="the emulator (AVD) to start; thennow runs its "
+                     "own copy and changes nothing in it (default: `thennow`, else the first)")
     cmd.add_argument("--setup", default="", metavar="COMMAND",
                      help="the project's own command that prepares a fresh copy for "
                           "building, run in thennow's copy (for example scripts/setup ci)")
@@ -340,8 +341,12 @@ def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: s
         print(f"report: {page}")
         return run, str(page)
     name, number = target
-    places = publish.upload(data, folder, name, finder.HOME / "upload")
-    url = publish.comment(data, places, name, number)
+    try:
+        places = publish.upload(data, folder, name, finder.HOME / "upload")
+        url = publish.comment(data, places, name, number)
+    except SetupError as err:               # the recording took minutes: never lose it
+        raise SetupError(f"{err}\nIt was recorded but not posted. See it here: "
+                         f"{publish.page(data, folder)}") from err
     shutil.rmtree(finder.HOME / "upload", ignore_errors=True)
     print(f"posted: {url}")
     if not args.keep:
@@ -452,7 +457,7 @@ def _doctor() -> int:
     authed = Path(gh).exists() and subprocess.run(
         [gh, "auth", "status"], capture_output=True, check=False).returncode == 0
     good.append(check("GitHub CLI, signed in", authed, "install gh, then gh auth login"))
-    good.append(check("ffmpeg", shutil.which("ffmpeg") is not None, "brew install ffmpeg"))
+    good.append(check("ffmpeg", shutil.which("ffmpeg") is not None, "run `thennow setup`"))
     signed_in = False
     if shutil.which("claude"):
         status = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True,
@@ -469,7 +474,7 @@ def _doctor() -> int:
         good.append(check("adb", tool("adb") is not None, "sdkmanager platform-tools"))
         good.append(check("emulator", tool("emulator") is not None, "sdkmanager emulator"))
         good.append(check("an emulator image (AVD)", bool(avds()),
-                          "create one: avdmanager create avd ..."))
+                          "run `thennow setup`"))
     good.append(check("Java 17 or newer (not needed with --base-apk/--head-apk)", _has_java(),
                       "install a JDK 17, or run `thennow setup`"))
     print("iOS (optional)")

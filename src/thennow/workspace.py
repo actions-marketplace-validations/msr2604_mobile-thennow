@@ -10,6 +10,7 @@ incremental.
 import fcntl
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -95,6 +96,8 @@ class Workspace:
         built = self.builds / f"{commit}-{variant}{ext}"
         meta = self.builds / f"{commit}-{variant}.json"
         if built.exists() and meta.exists():
+            for kept in (built, meta):
+                os.utime(kept)                # used now: what clears old builds goes by age
             return built, json.loads(meta.read_text(encoding="utf-8"))
         return None
 

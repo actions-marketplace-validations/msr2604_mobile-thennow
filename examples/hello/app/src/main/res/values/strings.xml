@@ -1,0 +1,5 @@
+<resources>
+    <string name="welcome">Welcome to Hello</string>
+    <string name="about">About</string>
+    <string name="about_text">A tiny app that thennow is tried on.</string>
+</resources>
