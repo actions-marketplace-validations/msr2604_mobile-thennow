@@ -309,11 +309,14 @@ Reach and alarm fixes from the V3 evals (2026-12-14), for every app:
 
 Checked against the runner image's own scripts and the action versions of today; its scripts
 are run in the tests with stand-in tools. **Run on GitHub** (ubuntu-latest, 26.04): both
-builds, the emulator, the post and the update of the same comment work, about 5 minutes a run
-for the sample app. Not yet tried there: Claude's part, which needs the token as a secret.
+builds, the emulator, Claude's plan, the taps, the comparison and the one comment all work. On
+the sample app: "changed", with the right pictures, 2 model calls, 8 minutes for the job.
+Not yet tried there: a real app, given APKs, a fork.
 
 - Found there and nowhere else: that machine's ffmpeg (8.0.1) gives black as 16 in a grey
   picture, so every screen differed from itself. The pixels are counted in Python now.
+- The emulator wants 7.4 GB free and the machine has about 9: the action removes tools a
+  mobile build does not use, while less than 25 GB are free.
 - Its default JDK is 25: the action names the one to build with (`java-version`, 17).
 
 - The emulator is made where the emulator tool looks (GitHub's Linux sets XDG_CONFIG_HOME,
