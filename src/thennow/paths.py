@@ -91,7 +91,8 @@ def bucket(path: str, code_exts: tuple[str, ...]) -> tuple[Bucket, str]:
 # sum (`* 2`). It is taken for a comment only when it reads like one: more than one word,
 # and no code at its end.
 _COMMENT = re.compile(r"^\s*(?://|/\*|\*/|\*\s*$|\*\s+(?!\S+\s*$)(?!.*[;{}=(,]\s*$))")
-_HEADER = re.compile(r"^\s*(?:import\b|package\b|@file:|export\s+type\b|import\s+type\b)")
+_HEADER = re.compile(r"^\s*(?:import\b|package\b|@file:|export\s+type\b|import\s+type\b|"
+                     r"#\s*(?:import|include)\b|@import\b)")
 # what names a view for tests and nothing else
 _TEST_NAME = re.compile(r"""\.?testTag\([^()]*\)|\.accessibilityIdentifier\([^()]*\)|"""
                         r"""\btestID=(?:\{[^{}]*\}|"[^"]*"|'[^']*')""")

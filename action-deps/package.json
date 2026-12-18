@@ -1,0 +1,8 @@
+{
+  "name": "thennow-action-deps",
+  "private": true,
+  "description": "What thennow's GitHub Action installs with npm, locked with checksums in package-lock.json.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.346"
+  }
+}

@@ -33,5 +33,6 @@ If it picks the wrong scheme, name it: `--scheme MyApp`.
   builds only.
 - 📦 **Dependencies.** CocoaPods or Swift packages are fetched by the build. If your
   project needs a step first (`pod install`, a code generator), give it with `--setup`.
-- 🧱 **Old code is read less well.** thennow does not read Objective-C, storyboards or
-  xib files. A change there is reported as "could not check", never as "no change".
+- 🧱 **Older code works too.** Objective-C classes and categories are read next to Swift,
+  and a changed storyboard or xib leads to the screens it lays out. Strings files and
+  asset catalogs are not traced to a screen yet: a change there records the app's start.

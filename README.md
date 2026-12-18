@@ -6,7 +6,7 @@ thennow finds the screens a pull request touches, records each one before and af
 emulator, and posts the result as one comment on the pull request.
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="400" alt="The About screen of a small app, before and after a pull request: the text got bigger">
+  <img src="docs/images/demo.gif" width="420" alt="A small café app, before and after a pull request: on the order screen the Place order button turned green and got bigger">
 </p>
 
 <p align="center">
@@ -14,7 +14,8 @@ emulator, and posts the result as one comment on the pull request.
 </p>
 
 <p align="center"><sub>A real run on the <a href="examples/hello">example app</a> in this repository.
-The pull request made the About text bigger.</sub></p>
+The change made the "Place order" button green and bigger. thennow found the order screen,
+tapped its way there on both versions, and wrote this comment.</sub></p>
 
 ## 🚀 Try it
 

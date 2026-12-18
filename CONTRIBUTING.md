@@ -28,7 +28,8 @@ flowchart LR
 
 | Folder or file | What it holds |
 |---|---|
-| `finder.py`, `paths.py`, `walk.py`, `surfaces.py`, `lang/` | Finding screens. `lang/` has one reader per language |
+| `finder.py`, `paths.py`, `walk.py`, `surfaces.py`, `lang/` | Finding screens. `lang/` has one reader per language (Kotlin and Java, Swift and Objective-C, Dart, JavaScript) |
+| `resources.py`, `boards.py` | From a changed Android resource, storyboard or xib to the code that uses it |
 | `plan.py` | Claude's reading of the change, and how it is merged with the finder's |
 | `apps.py`, `build/` | One `Kind` per platform and toolkit: how to build it, which device runs it |
 | `device/` | The Android emulator and the iOS simulator, behind one `Device` interface |
@@ -52,6 +53,12 @@ flowchart LR
   A recorder test uses a stand-in device. No test needs an emulator.
 - **Plain words.** Messages a user sees say what happened and what to do next.
 
+## The Action's installs
+
+What the GitHub Action installs is listed in `action-deps/`, as exact versions with
+checksums. After changing a dependency in `pyproject.toml`, or the Claude Code version, run
+`make lock` (it needs `uv` and `npm`).
+
 ## Trying a change for real
 
 - The finder alone: `thennow screens --repo ../some-app --diff main..my-branch`
@@ -62,6 +69,6 @@ flowchart LR
 ## Not done yet
 
 - iOS on GitHub Actions
-- Reading storyboards, xib files, Objective-C and Java
+- iOS strings and asset catalogs, and Flutter `.arb` files, traced to the screens that use them
 - Comments on pull requests from forks
 - A numbered release, and the package on PyPI

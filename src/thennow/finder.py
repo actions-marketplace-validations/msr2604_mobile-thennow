@@ -23,7 +23,7 @@ from mobile_screen_graph import (
     guess_platform,
 )
 
-from thennow import gitio, lang, paths, resources, surfaces, walk
+from thennow import boards, gitio, lang, paths, resources, surfaces, walk
 from thennow.gitio import FileChange
 from thennow.graph import CodeGraph, Decl
 from thennow.paths import Bucket
@@ -73,15 +73,21 @@ def find(root: Path, changes: list[FileChange], platform: str = "", framework: s
     report = Report("", "", where.value, how.value)
 
     sorted_files = _sort(changes, exts, subdir, report, code_root)
+    inside = _inside(changes, subdir)
     if where is Platform.ANDROID:
-        sorted_files = _with_resources(code_root, changes, subdir, exts, sorted_files, report)
-    if not sorted_files:
+        sorted_files = _with_resources(code_root, inside, exts, sorted_files, report)
+    laid_out = where is Platform.IOS and any(c.path.endswith(boards.EXTS) for c in inside)
+    if not sorted_files and not laid_out:
         report.pr_class = PrClass.NO_SOURCE if report.possible else PrClass.NONE
         report.unjudged = _unjudged(report)
         return report
 
     source = analyze(App("app", how), where, code_root)
     graph = lang.build(code_root, how, where)
+    if laid_out:
+        more, notes = boards.uses(code_root, inside, graph)
+        sorted_files = _merged(sorted_files, more)
+        report.notes += notes
     found = surfaces.find(source, graph, code_root)
     report.notes += found.notes
     report.screens = sorted({s.name for s in found.own if s.kind == SCREEN})
@@ -158,18 +164,26 @@ def _some(names: list[str], most: int = 4) -> str:
     return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
-def _with_resources(code_root: Path, changes: list[FileChange], subdir: str,
-                    exts: tuple[str, ...], files: list[FileChange],
-                    report: Report) -> list[FileChange]:
+def _inside(changes: list[FileChange], subdir: str) -> list[FileChange]:
+    """The changed files that are in the app's folder and still exist, with paths from it."""
+    prefix = f"{subdir.strip('/')}/" if subdir else ""
+    return [FileChange(c.path[len(prefix):], c.status, c.lines, c.removed, c.added)
+            for c in changes if c.status != "D" and c.path.startswith(prefix)]
+
+
+def _with_resources(code_root: Path, inside: list[FileChange], exts: tuple[str, ...],
+                    files: list[FileChange], report: Report) -> list[FileChange]:
     """Add the code lines that use the changed Android resources (layouts, strings,
     drawables...) to the files to walk."""
-    prefix = f"{subdir.strip('/')}/" if subdir else ""
-    inside = [FileChange(c.path[len(prefix):], c.status, c.lines, c.removed, c.added)
-              for c in changes if c.status != "D" and c.path.startswith(prefix)]
     found = resources.uses(code_root, inside, exts)
     report.notes += found.notes
+    return _merged(files, found.changes)
+
+
+def _merged(files: list[FileChange], more: list[FileChange]) -> list[FileChange]:
+    """`files` with the lines of `more` added: one entry a file."""
     merged = {f.path: f for f in files}
-    for use in found.changes:
+    for use in more:
         if use.path in merged:
             old = merged[use.path]
             merged[use.path] = FileChange(old.path, old.status,

@@ -10,9 +10,11 @@
 """
 
 import argparse
+import contextlib
 import json
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -35,11 +37,27 @@ from thennow.workspace import Workspace
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    _stop_cleanly()
     try:
         return _command(args)
     except (SetupError, JourneyError) as err:
         print(f"thennow: {err}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("thennow: stopped", file=sys.stderr)
+        return 130
+
+
+def _stop_cleanly() -> None:
+    """Being told to stop (a CI job cancelled, a terminal closed) ends a run the way
+    Ctrl-C does: what is running unwinds, so the emulator it started is shut down and the
+    report so far is saved. Only an outright kill skips this; the next run then cleans up."""
+    def stop(_signal: int, _frame: object) -> None:
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP"):
+        with contextlib.suppress(ValueError, OSError):      # not the main thread; Windows
+            signal.signal(getattr(signal, name), stop)
 
 
 def _parser() -> argparse.ArgumentParser:

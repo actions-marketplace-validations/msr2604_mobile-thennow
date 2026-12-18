@@ -153,6 +153,9 @@ The full report is kept as the `thennow-report-<job>` artifact for 7 days.
 - **Disk.** GitHub's machine has little free disk. When there are less than 25 GB, thennow
   removes tools a mobile build does not use (CodeQL, Haskell, Swift, .NET, PowerShell,
   Azure's). If a later step of the same job needs one of them, put it in its own job.
+- **What the Action installs is locked.** thennow's own packages and Claude Code are
+  installed as exact versions, each checked against its checksum.
+- **A cancelled job cleans up.** thennow shuts its emulator down when the job is stopped.
 - **The videos** live on a `thennow-media` branch of your repository: the last run of
   each pull request.
 - **Monorepo.** With `subdir`, a change outside the app's folder is reported as "could not

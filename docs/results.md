@@ -37,7 +37,8 @@ What else the test shows:
 - 🧩 **Where it misses:** shared code that many screens use, where only 5 fit, and a view
   that sits inside a screen but is built far away from it.
 - 🧱 **Not measured here:** apps written mostly in Java or Objective-C, or laid out with
-  storyboards. thennow does not read those and says "could not check".
+  storyboards. thennow reads those since 2026-12-18, but so far they are only covered by
+  its own tests, not by real pull requests.
 
 The first three rows were scored on 2026-12-15, the last three on 2026-12-18. The truth for
 the last three was written before thennow was run on them, and not changed after.

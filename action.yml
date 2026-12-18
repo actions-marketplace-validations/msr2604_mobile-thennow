@@ -121,8 +121,12 @@ runs:
       env:
         PYTHON: ${{ steps.python.outputs.python-path }}
       run: |
+        # exact versions, each checked against its checksum: what runs next to your tokens
+        # is what was reviewed (action-deps/; `make lock` renews it)
         "$PYTHON" -m venv "$RUNNER_TEMP/thennow-venv"
-        "$RUNNER_TEMP/thennow-venv/bin/python" -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+        pip=("$RUNNER_TEMP/thennow-venv/bin/python" -m pip install --quiet --disable-pip-version-check)
+        "${pip[@]}" --require-hashes --only-binary :all: -r "$GITHUB_ACTION_PATH/action-deps/requirements.txt"
+        "${pip[@]}" --no-deps --no-build-isolation "$GITHUB_ACTION_PATH"
 
     - name: Let the emulator use hardware speed-up (KVM)
       shell: bash
@@ -155,7 +159,11 @@ runs:
     - name: Install Claude Code
       if: inputs.claude-token != ''
       shell: bash
-      run: npm install --global --silent --prefix "$RUNNER_TEMP/thennow-claude-code" @anthropic-ai/claude-code@2.1.346
+      run: |
+        # `npm ci` installs exactly what the lock file lists and checks every checksum
+        mkdir -p "$RUNNER_TEMP/thennow-claude-code"
+        cp "$GITHUB_ACTION_PATH/action-deps/package.json" "$GITHUB_ACTION_PATH/action-deps/package-lock.json" "$RUNNER_TEMP/thennow-claude-code/"
+        npm ci --silent --no-audit --no-fund --prefix "$RUNNER_TEMP/thennow-claude-code"
 
     - name: Sign in Claude Code
       if: inputs.claude-token != ''
@@ -170,7 +178,7 @@ runs:
         printf '%s' "$THENNOW_CLAUDE_AUTH" > "$RUNNER_TEMP/thennow-claude-auth"
         cat > "$RUNNER_TEMP/thennow-claude" <<EOF
         #!/bin/sh
-        CLAUDE_CODE_OAUTH_TOKEN="\$(cat "$RUNNER_TEMP/thennow-claude-auth")" exec "$RUNNER_TEMP/thennow-claude-code/bin/claude" "\$@"
+        CLAUDE_CODE_OAUTH_TOKEN="\$(cat "$RUNNER_TEMP/thennow-claude-auth")" exec "$RUNNER_TEMP/thennow-claude-code/node_modules/.bin/claude" "\$@"
         EOF
         chmod 700 "$RUNNER_TEMP/thennow-claude"
 

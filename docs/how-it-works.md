@@ -29,8 +29,8 @@ Two readers look at the change, because each one misses things the other finds.
   would see change, and the taps that lead to each one.
 
 A screen that either one names is recorded, up to 5. "No screen changes" needs both to
-agree. If the finder could not read part of the change (Java, Objective-C, a storyboard),
-thennow says "could not check" for that part.
+agree. If the finder could not read part of the change (C++, or native code inside a
+React Native or Flutter app), thennow says "could not check" for that part.
 
 ## 2. Build twice
 

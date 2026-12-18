@@ -32,7 +32,7 @@ Start here: on a Mac, run `thennow doctor`. On GitHub, open the job's log and do
 | **not compared**: most of the screen changes by itself | A live feed, a video or an ad fills the screen, so pictures cannot be compared |
 | **the app is not on screen** | The app closed or crashed at that step. If it says so only for the changed app, the pull request broke it |
 | **N more screens past the limit of 5** | Only 5 screens are recorded for one pull request. Split the change, or accept the ⚠️ |
-| **changed code thennow could not read** | Java, Objective-C, storyboards or native code in a React Native or Flutter app. thennow cannot tell which screens it reaches |
+| **changed code thennow could not read** | C or C++, or native code inside a React Native or Flutter app. thennow cannot tell which screens it reaches |
 | **changed files outside the app's folder** | You use `subdir`, and the change is elsewhere in the repository. The app may use it, so thennow does not say "no change" |
 | A screen is **changed** but looks the same to you | Look at the two pictures side by side: thennow sees small and faint changes, such as a colour a shade darker. If it really is the same, please open an issue with the run's report |
 
