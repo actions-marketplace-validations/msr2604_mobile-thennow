@@ -385,7 +385,8 @@ def _alive(pid: int) -> bool:
 def _is_emulator(pid: int) -> bool:
     """A process id is given to a new process once its old one is gone: only a process
     that still looks like the emulator thennow starts is ended."""
-    said = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True,
+    # -ww: the whole command line, which Linux otherwise cuts at the width of a screen
+    said = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True,
                           text=True, check=False).stdout
     return "-read-only" in said and "-no-window" in said
 
