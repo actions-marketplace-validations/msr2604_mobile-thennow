@@ -74,25 +74,29 @@ bugs and one thing an emulator does by itself, all fixed before the runs were re
 ## 3. Does it raise false alarms?
 
 20 more merged pull requests (Lichess, Wikipedia, BlueWallet, Now in Android) were run
-whole on an Android emulator: 41 screens compared, **0 false alarms** (2026-12-14).
+whole on an Android emulator: 53 screens compared, **0 false alarms** (2026-12-18).
 
 Two honest notes about that number:
 
 - None of those 20 pull requests had a visible change on a screen that can be reached
   signed out. So this test shows thennow does not cry wolf. It does not show that it
   catches every change.
-- 48 more screens could not be reached signed out, or needed an account. They were
-  reported as "could not check", not as "the same".
+- 43 more screens were not compared, and were reported as "could not check", not as "the
+  same": 15 need an account, 18 could not be reached signed out, and 10 kept changing by
+  themselves (a chess board with a new puzzle each time, a web page still loading).
+
+The same 20 were first run on 2026-12-14, with 41 screens compared and 0 false alarms.
 
 ## 4. The stricter comparison
 
 On 2026-12-18 the comparison was made stricter: it now also sees small things (a badge)
 and whole areas that shift colour a little (a background a shade darker), and it checks
-that the app is really the thing on screen. Part 2 was measured again after that. Part 3
-was measured before it.
+that the app is really the thing on screen. Parts 2 and 3 were both measured again after
+that, and the numbers above are the new ones.
 
 ## What we do not know yet
 
 - How often it is right on your app. Six apps are not many.
 - How it does on screens behind a login. It does not go there.
 - Whether the stricter comparison raises false alarms on apps with subtle animations.
+  It raised none on these four apps.
