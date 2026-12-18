@@ -142,8 +142,9 @@ def test_the_options_reach_thennow_whole(runner: Runner) -> None:
         runner, 0, "changed", SETUP="cp 'a b' c; $(touch owned)", SUBDIR="my app",
         BUILD_ARGS="-Pname=a b\n\n--offline", CONTROLS="1")
     assert code == 0
-    assert args == ["run", "--pr", "7", "--platform", "android", "--controls", "1", "--json",
-                    f"{runner.temp}/thennow.json", "--setup", "cp 'a b' c; $(touch owned)",
+    assert args == ["run", "--pr", "7", "--trust-pr", "--platform", "android", "--controls",
+                    "1", "--json", f"{runner.temp}/thennow.json",
+                    "--setup", "cp 'a b' c; $(touch owned)",
                     "--subdir", "my app", "--build-arg=-Pname=a b", "--build-arg=--offline",
                     "--keep", "--fail-on-alarm"]
     assert not (runner.temp.parent / "owned").exists()     # passed on, never run by this step

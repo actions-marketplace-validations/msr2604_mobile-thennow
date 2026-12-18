@@ -92,6 +92,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="also write a summary here (for CI)")
     run.add_argument("--fail-on-alarm", action="store_true",
                      help="exit with 3 when a screen the change should not touch changed")
+    run.add_argument("--trust-pr", action="store_true",
+                     help="build a pull request from a fork anyway: its build scripts run on "
+                          "this machine, as you")
 
     _agent_commands(commands)
 
@@ -164,8 +167,14 @@ def _agent_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParse
                     "background job with these options. It never blocks or fails the push.")
     hook.add_argument("action", choices=["install", "remove"])
     _verify_options(hook)
-    commands.add_parser("mcp", help="serve verify_start and verify_status to a coding agent "
-                                    "(MCP over stdio)")
+    mcp = commands.add_parser(
+        "mcp", help="serve verify_start and verify_status to a coding agent (MCP over stdio)",
+        description="The agent can start a recording of this one checkout. The setup command "
+                    "and build arguments are set here, never by the agent.")
+    mcp.add_argument("--repo", type=Path, default=Path(), help="the app's repository "
+                     "(default: this folder)")
+    mcp.add_argument("--setup", default="", metavar="COMMAND")
+    mcp.add_argument("--build-arg", action="append", default=[], metavar="ARG")
 
 
 def _command(args: argparse.Namespace) -> int:
@@ -185,7 +194,8 @@ def _command(args: argparse.Namespace) -> int:
     if args.command in ("prepare", "watch"):
         return _watch(args, forever=args.command == "watch")
     if args.command == "mcp":
-        agent.serve(agent.Jobs(finder.HOME))
+        fixed = agent.options(setup=args.setup, build_args=args.build_arg)
+        agent.serve(agent.Server(agent.Jobs(finder.HOME), args.repo, fixed))
         return 0
     if args.command == "doctor":
         return _doctor()
@@ -279,6 +289,7 @@ def _screens(args: argparse.Namespace) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     repo: Path = args.repo.resolve()
+    _refuse_strangers(args, repo)
     base, head, title = _commits(args, repo)
     target = _target(args, repo)
     if target is None and not args.no_post:
@@ -290,6 +301,17 @@ def _run(args: argparse.Namespace) -> int:
     _summary(args.json, run, result, args.pr, where, posted=target is not None
              and not args.no_post)
     return 3 if args.fail_on_alarm and result == UNEXPECTED else 0
+
+
+def _refuse_strangers(args: argparse.Namespace, repo: Path) -> None:
+    """Building runs the pull request's own build scripts here, with this user's files and
+    keys: not for a stranger's fork unless asked. Given APKs, nothing of it is built."""
+    if args.pr is None or args.trust_pr or args.base_apk is not None:
+        return
+    if gitio.from_fork(repo, args.pr):
+        raise SetupError(f"pull request #{args.pr} comes from a fork, and building it runs its "
+                         "code on this machine. Read it first, then give --trust-pr, or give "
+                         "--base-apk and --head-apk")
 
 
 def _verify(args: argparse.Namespace) -> int:

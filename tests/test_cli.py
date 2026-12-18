@@ -9,7 +9,7 @@ from journey_core.errors import DeviceError
 
 from conftest import Write
 from test_react_native import FILES
-from thennow import cli, finder, paths
+from thennow import cli, finder, gitio, paths
 from thennow.cli import main
 from thennow.gitio import FileChange
 from thennow.report import PrClass, Report
@@ -166,3 +166,34 @@ def test_a_run_uses_the_paths_of_its_platform(tmp_path: Path,
     monkeypatch.setattr(rec, "_after_only", lambda *_a: (None, tmp_path))
     rec.record("a", "b")
     assert rec.ws.paths_file.name.endswith(".ios.json")
+
+
+def test_a_pull_request_from_a_fork_is_not_built_unless_trusted(
+        repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    asked: list[int] = []
+
+    def fork(_repo: Path, number: int) -> bool:
+        asked.append(number)
+        return True
+
+    monkeypatch.setattr(gitio, "from_fork", fork)
+    monkeypatch.setattr(gitio, "pull_request", lambda *_a: ("HEAD~1", "HEAD", "t"))
+    _recorded(monkeypatch, Journey("Home", status=SAME))
+    args = ["run", "--repo", str(repo), "--pr", "7", "--no-post"]
+    assert main(args) == 2
+    assert "comes from a fork" in capsys.readouterr().err
+    assert main([*args, "--trust-pr"]) == 0
+    assert main([*args, "--base-apk", "a.apk", "--head-apk", "b.apk"]) == 0
+    assert asked == [7]                    # neither --trust-pr nor APKs ask GitHub
+    monkeypatch.setattr(gitio, "from_fork", lambda *_a: False)
+    assert main(args) == 0                 # the repository's own branch is built
+
+
+@pytest.mark.parametrize(("data", "fork"), [
+    ({"isCrossRepository": True, "state": "OPEN"}, True),
+    ({"isCrossRepository": True, "state": "MERGED"}, False),    # merged: the repo's own now
+    ({"isCrossRepository": False, "state": "OPEN"}, False)])
+def test_github_says_whether_a_pull_request_is_a_strangers(
+        data: dict[str, object], fork: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gitio, "run", lambda *_a, **_k: json.dumps(data))
+    assert gitio.from_fork(Path(), 7) is fork

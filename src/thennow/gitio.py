@@ -138,6 +138,15 @@ def pull_request(repo: Path, number: int) -> tuple[str, str, str]:
     return fork, head, title
 
 
+def from_fork(repo: Path, number: int) -> bool:
+    """Whether open pull request `number` comes from another repository (a fork), so its
+    code is a stranger's until someone merges it."""
+    gh = shutil.which("gh") or str(Path.home() / ".local/bin/gh")
+    data = json.loads(run(gh, "pr", "view", str(number), "--json", "isCrossRepository,state",
+                          cwd=repo))
+    return bool(data.get("isCrossRepository")) and data.get("state") != "MERGED"
+
+
 def _need(repo: Path, commit: str, number: int, parent: bool = False) -> None:
     """Fetch `commit` if the clone lacks it, and with `parent` its first parent too: in a
     shallow clone a commit can be at the cut, there without the commit before it."""

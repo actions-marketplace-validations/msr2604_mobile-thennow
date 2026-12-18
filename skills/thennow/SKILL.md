@@ -41,7 +41,9 @@ open pull request, or writes a local page when there is none.
 Exit code 2 is an error before recording (setup, build); its message says what to fix.
 
 With the thennow MCP server, `verify_start` and `verify_status` do steps 2 and 3: start,
-then ask for the status every few minutes until it is `done` or `failed`. From a shell,
+then ask for the status every few minutes until it is `done` or `failed`. The server
+records only the folder it was started for, and writes a local page unless you pass
+`post: true`. From a shell,
 `thennow start` and `thennow status` do the same.
 
 ## Rules

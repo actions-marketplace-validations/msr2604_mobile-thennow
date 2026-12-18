@@ -9,6 +9,7 @@ emulator.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ from thennow import __version__
 
 PROTOCOL = "2025-06-18"
 TAIL_LINES = 15
+_JOB = re.compile(r"\d{8}-\d{6}-\d{3}")     # the shape `start` names jobs with
 
 
 # ---- jobs ------------------------------------------------------------------------------
@@ -51,6 +53,8 @@ class Jobs:
 
     def status(self, job: str = "") -> dict[str, Any]:
         job = job or self.latest()
+        if job and not _JOB.fullmatch(job):
+            raise SetupError(f"no job {job!r}")     # never a path out of the jobs folder
         folder = self.root / job
         if not job or not (folder / "command.json").exists():
             raise SetupError(f"no job {job!r}" if job else "no job has been started")
@@ -122,23 +126,21 @@ def options(platform: str = "", base: str = "", setup: str = "",
 # ---- the MCP server --------------------------------------------------------------------
 _TOOLS = [
     {"name": "verify_start",
-     "description": "Start recording the mobile screens the work in a git checkout changes, "
-                    "committed or not, before and after. Answers at once with a job id; a run "
-                    "takes 5 to 30 minutes. Posts one comment on the branch's open pull "
-                    "request, or writes a local page. Never signs in to the app.",
+     "description": "Start recording the mobile screens the work in this server's git "
+                    "checkout changes, committed or not, before and after. Answers at once "
+                    "with a job id; a run takes 5 to 30 minutes. Writes a local page, or with "
+                    "post: true, one comment on the branch's open pull request. Never signs "
+                    "in to the app.",
      "inputSchema": {"type": "object", "properties": {
-         "repo": {"type": "string", "description": "absolute path of the app's checkout"},
+         "repo": {"type": "string", "description": "absolute path of the app's checkout; "
+                                                   "only the one the server was started for"},
          "platform": {"type": "string", "enum": ["android", "ios"]},
          "base": {"type": "string", "description": "branch to compare with (default: the "
                                                    "remote's default branch)"},
-         "setup": {"type": "string", "description": "the project's own setup command"},
-         "build_args": {"type": "array", "items": {"type": "string"},
-                        "description": "more arguments for the build tool"},
          "post": {"type": "boolean", "description": "post on the pull request (default "
-                                                    "true)"},
+                                                    "false: a local page)"},
          "committed": {"type": "boolean", "description": "record the last commit only, "
-                                                         "not uncommitted work"}},
-         "required": ["repo"]}},
+                                                         "not uncommitted work"}}}},
     {"name": "verify_status",
      "description": "How a verify job is doing: running, done (with the result: changed, no "
                     "visible change, no screen affected, unexpected change or could not "
@@ -148,7 +150,17 @@ _TOOLS = [
 ]
 
 
-def serve(jobs: Jobs, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) -> None:
+class Server:
+    """What a coding agent may ask for. The checkout, the setup command and the build
+    arguments are fixed when the server starts (`thennow mcp --repo ... --setup ...`): an
+    agent misled by text in the repository can start a recording, but never choose a
+    command to run or a folder to build."""
+
+    def __init__(self, jobs: Jobs, repo: Path, fixed: Iterable[str] = ()) -> None:
+        self.jobs, self.repo, self.fixed = jobs, repo.resolve(), list(fixed)
+
+
+def serve(server: Server, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) -> None:
     """Answer MCP requests, one JSON-RPC message per line, until the input ends."""
     for line in inp:
         if not line.strip():
@@ -162,7 +174,7 @@ def serve(jobs: Jobs, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) -> None
         if "id" not in msg:
             continue                            # a notification: nothing to answer
         try:
-            result = _answer(jobs, msg.get("method", ""), msg.get("params") or {})
+            result = _answer(server, msg.get("method", ""), msg.get("params") or {})
         except LookupError as err:
             _send(out, {"jsonrpc": "2.0", "id": msg["id"],
                         "error": {"code": -32601, "message": str(err)}})
@@ -170,7 +182,8 @@ def serve(jobs: Jobs, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) -> None
         _send(out, {"jsonrpc": "2.0", "id": msg["id"], "result": result})
 
 
-def _answer(jobs: Jobs, method: str, params: dict[str, Any]) -> dict[str, Any]:
+def _answer(server: Server, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    jobs = server.jobs
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", PROTOCOL),
                 "capabilities": {"tools": {}},
@@ -183,12 +196,14 @@ def _answer(jobs: Jobs, method: str, params: dict[str, Any]) -> dict[str, Any]:
         name, args = params.get("name"), params.get("arguments") or {}
         try:
             if name == "verify_start":
-                if not args.get("repo"):
-                    raise SetupError("give repo: the absolute path of the app's checkout")
-                job = jobs.start(Path(str(args["repo"])).expanduser().resolve(), options(
+                asked = args.get("repo")
+                if asked and Path(str(asked)).expanduser().resolve() != server.repo:
+                    raise SetupError(f"this server records {server.repo} only; start "
+                                     "another `thennow mcp --repo` for another checkout")
+                job = jobs.start(server.repo, options(
                     str(args.get("platform", "")), str(args.get("base", "")),
-                    str(args.get("setup", "")), [str(a) for a in args.get("build_args", [])],
-                    bool(args.get("post", True)), bool(args.get("committed", False))))
+                    post=args.get("post") is True,
+                    committed=bool(args.get("committed", False))) + server.fixed)
                 data: dict[str, Any] = {"job": job, "state": "running",
                                         "next": "ask verify_status in a few minutes"}
             elif name == "verify_status":

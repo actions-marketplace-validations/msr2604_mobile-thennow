@@ -43,6 +43,8 @@ thennow run --pr 123 --base-apk base.apk --head-apk head.apk
 
 ## Good to know
 
+- A pull request from a fork is not built unless you add `--trust-pr`: building runs its
+  code on your Mac, as you. Read it first, or pass ready-made APKs.
 - thennow starts its own hidden emulator. It never touches a phone on the cable or an
   emulator you have open, and it changes nothing in the emulator it starts from.
 - A run takes about 10 to 20 minutes. Builds and directions are cached, so the next run

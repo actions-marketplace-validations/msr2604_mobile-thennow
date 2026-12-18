@@ -197,7 +197,9 @@ runs:
           fi
           export JAVA_HOME="${!jdk}"
         fi
-        args=(run --pr "$PR" --platform android --controls "$CONTROLS" --json "$RUNNER_TEMP/thennow.json")
+        # a fork's code runs here on GitHub's throwaway machine, with no secrets on pull_request
+        # (pull_request_target was refused above unless APKs are given)
+        args=(run --pr "$PR" --trust-pr --platform android --controls "$CONTROLS" --json "$RUNNER_TEMP/thennow.json")
         if [ -n "$BASE_APK" ]; then args+=(--base-apk "$BASE_APK" --head-apk "$HEAD_APK"); fi
         if [ -n "$SETUP" ]; then args+=(--setup "$SETUP"); fi
         if [ -n "$SUBDIR" ]; then args+=(--subdir "$SUBDIR"); fi

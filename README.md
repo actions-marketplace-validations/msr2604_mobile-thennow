@@ -72,6 +72,8 @@ thennow run --pr 123 --platform ios            # an iOS app, on the simulator
 - **A run takes about 10 to 20 minutes**, mostly building. Builds are cached, so the next
   run is faster.
 - **Already have the apps built?** Pass them in: `--base-apk base.apk --head-apk head.apk`.
+- **Pull requests from forks** are not built on your Mac unless you add `--trust-pr`:
+  building runs their code as you. Read them first.
 
 ## For coding agents
 
@@ -86,6 +88,16 @@ thennow mcp                         # the same tools over MCP
 
 `verify` exits with 0 when done, 3 when something changed that should not have, and 4
 when it could not check. See [skills/thennow](skills/thennow/SKILL.md).
+
+To give Claude Code the MCP tools for one app:
+
+```bash
+claude mcp add thennow -- thennow mcp --repo /path/to/app
+```
+
+The agent can only record that one folder. A setup command or build arguments are set
+here (`--setup`, `--build-arg`), never by the agent, and it writes a local page unless the
+agent asks to post.
 
 ## How well it works
 
