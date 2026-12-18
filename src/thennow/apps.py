@@ -30,11 +30,27 @@ class Built:
     finish: Callable[[Path], float] | None = None     # last work, on the copy thennow keeps
 
 
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """What the user named instead of letting thennow guess; "" is a guess."""
+    module: str = ""             # Android: the Gradle app module
+    variant: str = ""            # Android: the Gradle variant; Flutter: the flavor
+    scheme: str = ""             # iOS: the Xcode scheme; Flutter: the flavor
+
+    def tag(self) -> str:
+        return "\0".join((self.module, self.variant, self.scheme)) if any(
+            (self.module, self.variant, self.scheme)) else ""
+
+
+GUESS = Choice()
+
+
 class Kind:
     """How one kind of app is built and run. `slot` names its build in the cache."""
 
     slot = ""
     ext = ""
+    choice = GUESS
 
     def env(self, root: Path) -> dict[str, str] | None:
         """The environment for the project's own setup command; None: as it is."""
@@ -65,8 +81,9 @@ class Android(Kind):
         self.avd = avd
 
     def build(self, root: Path, log: Path, args: Sequence[str]) -> Built:
-        module = gradle.app_module(root)
-        built = gradle.build(root, module, gradle.variant(root, module), self.sdk, log, args)
+        module = self.choice.module or gradle.app_module(root)
+        name = self.choice.variant or gradle.variant(root, module)
+        built = gradle.build(root, module, name, self.sdk, log, args)
         return Built(built.path, built.package, built.variant, built.seconds)
 
     def app_of(self, built: Path) -> str:
@@ -93,7 +110,7 @@ class AndroidFlutter(Android):
         return _flutter_env(root)
 
     def build(self, root: Path, log: Path, args: Sequence[str]) -> Built:
-        built = flutter.build(root, self.sdk, log, args)
+        built = flutter.build(root, self.sdk, log, args, self.choice.variant or None)
         return Built(built.path, built.package, built.variant, built.seconds)
 
 
@@ -105,7 +122,7 @@ class Ios(Kind):
         self.derived = derived                        # Xcode's build folder
 
     def build(self, root: Path, log: Path, args: Sequence[str]) -> Built:
-        return _app(xcode.build(root, self.derived, log, extra=args))
+        return _app(xcode.build(root, self.derived, log, self.choice.scheme, args))
 
     def app_of(self, built: Path) -> str:
         raise SetupError("an app built elsewhere can be given for Android only (--base-apk, "
@@ -131,16 +148,21 @@ class IosFlutter(Ios):
         return _flutter_env(root)
 
     def build(self, root: Path, log: Path, args: Sequence[str]) -> Built:
-        return _app(flutter.build_ios(root, log, args))
+        return _app(flutter.build_ios(root, log, args, self.choice.scheme or None))
 
 
-def kind(platform: str, framework: str, avd: str, derived: Path) -> Kind:
+def kind(platform: str, framework: str, avd: str, derived: Path,
+         choice: Choice = GUESS) -> Kind:
     """The kind of app this is. A toolkit not named here is the platform's own."""
+    made: Kind
     if platform == "ios":
-        return {"react-native": IosReactNative, "flutter": IosFlutter}.get(
+        made = {"react-native": IosReactNative, "flutter": IosFlutter}.get(
             framework, Ios)(derived)
-    return {"react-native": AndroidReactNative, "flutter": AndroidFlutter}.get(
-        framework, Android)(avd)
+    else:
+        made = {"react-native": AndroidReactNative, "flutter": AndroidFlutter}.get(
+            framework, Android)(avd)
+    made.choice = choice
+    return made
 
 
 def _app(built: xcode.App) -> Built:

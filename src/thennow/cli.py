@@ -22,7 +22,7 @@ from pathlib import Path
 from journey_core.errors import JourneyError
 from mobile_screen_graph import SetupError
 
-from thennow import __version__, agent, finder, gitio, publish
+from thennow import __version__, agent, apps, finder, gitio, publish
 from thennow import setup as machine
 from thennow.build.gradle import java_home
 from thennow.device.android import avds, sdk_root, tool
@@ -156,6 +156,8 @@ def _agent_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         cmd.add_argument("--subdir", default="")
         cmd.add_argument("--setup", default="", metavar="COMMAND")
         cmd.add_argument("--build-arg", action="append", default=[], metavar="ARG")
+        for flag in ("--module", "--variant", "--scheme"):
+            cmd.add_argument(flag, default="", metavar="NAME")
         if name == "watch":
             cmd.add_argument("--every", type=int, default=60, metavar="SECONDS",
                              help="how often to look at the branch (default 60)")
@@ -227,6 +229,8 @@ def _verify_argv(args: argparse.Namespace) -> list[str]:
     out += ["--framework", args.framework] if args.framework else []
     out += ["--subdir", args.subdir] if args.subdir else []
     out += ["--avd", args.avd] if args.avd else []
+    for flag in ("module", "variant", "scheme"):
+        out += [f"--{flag}", getattr(args, flag)] if getattr(args, flag) else []
     out += ["--no-noise-check"] if args.no_noise_check else []
     out += [f"--controls={args.controls}"] if args.controls != CONTROLS else []
     out += ["--keep"] if args.keep else []
@@ -250,6 +254,13 @@ def _record_options(cmd: argparse.ArgumentParser) -> None:
                      help="one more argument for the build tool (flutter build, Gradle or "
                           "xcodebuild); repeat for more. Give it as --build-arg=ARG, for "
                           "example --build-arg=--dart-define=LICHESS_HOST=lichess.org")
+    cmd.add_argument("--module", default="", metavar="NAME",
+                     help="Android: the app's Gradle module, such as :app (default: guessed)")
+    cmd.add_argument("--variant", default="", metavar="NAME",
+                     help="Android: the Gradle variant to build, such as prodDebug; Flutter: "
+                          "the flavor (default: a demo flavor, else the default one)")
+    cmd.add_argument("--scheme", default="", metavar="NAME",
+                     help="iOS: the Xcode scheme; Flutter: the flavor (default: guessed)")
     cmd.add_argument("--no-noise-check", action="store_true",
                      help="record the base build once, not twice (faster; a clock or a live "
                           "feed then counts as a change)")
@@ -350,7 +361,7 @@ def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: s
     """Record, then post on `target` or write a local page: the comment's or page's place."""
     recorder = Recorder(finder.HOME, repo, avd=args.avd, setup=args.setup,
                         noise=not args.no_noise_check, controls=args.controls,
-                        build_args=args.build_arg, apks=_apks(args))
+                        build_args=args.build_arg, apks=_apks(args), choice=_choice(args))
     run, folder = recorder.record(base, head, args.platform or "", args.framework or "",
                                   args.subdir, pr, title)
     run.local = local
@@ -377,6 +388,11 @@ def _record(args: argparse.Namespace, repo: Path, base: str, head: str, title: s
     return run, str(url)
 
 
+def _choice(args: argparse.Namespace) -> apps.Choice:
+    return apps.Choice(getattr(args, "module", ""), getattr(args, "variant", ""),
+                       getattr(args, "scheme", ""))
+
+
 def _apks(args: argparse.Namespace) -> tuple[Path, Path] | None:
     base, head = getattr(args, "base_apk", None), getattr(args, "head_apk", None)
     if base is None and head is None:
@@ -391,7 +407,8 @@ def _apks(args: argparse.Namespace) -> tuple[Path, Path] | None:
 def _watch(args: argparse.Namespace, forever: bool,
            sleep: Callable[[float], None] = time.sleep) -> int:
     repo: Path = args.repo.resolve()
-    recorder = Recorder(finder.HOME, repo, setup=args.setup, build_args=args.build_arg)
+    recorder = Recorder(finder.HOME, repo, setup=args.setup, build_args=args.build_arg,
+                        choice=_choice(args))
     done = ""
     try:
         while True:
@@ -475,7 +492,7 @@ def _doctor() -> int:
 
     print("thennow doctor")
     good = [check("git", shutil.which("git") is not None, "install git")]
-    gh = shutil.which("gh") or str(Path.home() / ".local/bin/gh")
+    gh = gitio.gh()
     authed = Path(gh).exists() and subprocess.run(
         [gh, "auth", "status"], capture_output=True, check=False).returncode == 0
     good.append(check("GitHub CLI, signed in", authed, "install gh, then gh auth login"))

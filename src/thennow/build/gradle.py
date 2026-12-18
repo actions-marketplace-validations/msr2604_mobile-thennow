@@ -2,7 +2,7 @@
 
 thennow builds in its own copy of the repository (`workspace.py`), never in the user's
 checkout. The variant is the demo one when the project has a demo flavor, because that one
-needs no sign-in (R13); `thennow.yml` can name another.
+needs no sign-in (R13); `--variant` names another.
 """
 
 import json
@@ -53,7 +53,7 @@ def app_module(root: Path) -> str:
         raise SetupError("no Android app module was found (a build file that applies "
                          "com.android.application)")
     raise SetupError("several app modules were found: " + ", ".join(found)
-                     + ". Name one in thennow.yml as `module:`")
+                     + ". Name one with --module")
 
 
 def variant(root: Path, module: str = ":app") -> str:

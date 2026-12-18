@@ -32,6 +32,11 @@ class FileChange:
     added: list[str] = field(default_factory=list)
 
 
+def gh() -> str:
+    """The GitHub CLI: on PATH, else where its own installer puts it."""
+    return shutil.which("gh") or str(Path.home() / ".local" / "bin" / "gh")
+
+
 def run(tool: str, *args: str, cwd: Path) -> str:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
     try:
@@ -122,8 +127,7 @@ def pull_request(repo: Path, number: int) -> tuple[str, str, str]:
     GitHub through `gh`. For a merged one: the merge commit and the commit before it. For
     an open one: its head and where it left the base branch. A commit the clone does not
     have is fetched; nothing is checked out."""
-    gh = shutil.which("gh") or str(Path.home() / ".local/bin/gh")
-    raw = run(gh, "pr", "view", str(number), "--json",
+    raw = run(gh(), "pr", "view", str(number), "--json",
               "baseRefOid,headRefOid,mergeCommit,title", cwd=repo)
     data = json.loads(raw)
     title = str(data.get("title") or "")
@@ -141,8 +145,7 @@ def pull_request(repo: Path, number: int) -> tuple[str, str, str]:
 def from_fork(repo: Path, number: int) -> bool:
     """Whether open pull request `number` comes from another repository (a fork), so its
     code is a stranger's until someone merges it."""
-    gh = shutil.which("gh") or str(Path.home() / ".local/bin/gh")
-    data = json.loads(run(gh, "pr", "view", str(number), "--json", "isCrossRepository,state",
+    data = json.loads(run(gh(), "pr", "view", str(number), "--json", "isCrossRepository,state",
                           cwd=repo))
     return bool(data.get("isCrossRepository")) and data.get("state") != "MERGED"
 
@@ -217,9 +220,8 @@ def fork_point(repo: Path, base: str = "") -> str:
 
 def branch_pull_request(repo: Path) -> int | None:
     """The open pull request of the checked-out branch, if GitHub has one."""
-    gh = shutil.which("gh") or str(Path.home() / ".local/bin/gh")
     try:
-        raw = run(gh, "pr", "view", "--json", "number,state", cwd=repo)
+        raw = run(gh(), "pr", "view", "--json", "number,state", cwd=repo)
     except SetupError:
         return None
     data = json.loads(raw)

@@ -15,6 +15,7 @@ All of this runs in thennow's own copy of the repository, never in the user's ch
 """
 
 import hashlib
+import json
 import subprocess
 import time
 from pathlib import Path
@@ -36,7 +37,7 @@ def android_root(root: Path) -> Path:
     """The Gradle project of a React Native app: its `android` folder."""
     android = root / "android"
     if not (android / "gradlew").exists():
-        raise SetupError("this React Native app has no android/gradlew")
+        raise SetupError("this React Native app has no android/gradlew" + _expo(root, "android"))
     return android
 
 
@@ -44,8 +45,20 @@ def ios_root(root: Path) -> Path:
     """The Xcode side of a React Native app: its `ios` folder, with a Podfile."""
     ios = root / "ios"
     if not (ios / "Podfile").exists():
-        raise SetupError("this React Native app has no ios/Podfile")
+        raise SetupError("this React Native app has no ios/Podfile" + _expo(root, "ios"))
     return ios
+
+
+def _expo(root: Path, platform: str) -> str:
+    """An Expo app makes its native folders when asked: say how."""
+    try:
+        package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if "expo" not in {**package.get("dependencies", {}), **package.get("devDependencies", {})}:
+        return ""
+    return (f". It is an Expo app: give --setup \"npm ci && npx expo prebuild --platform "
+            f"{platform} --no-install\" to make that folder first")
 
 
 def install_command(root: Path) -> list[str]:

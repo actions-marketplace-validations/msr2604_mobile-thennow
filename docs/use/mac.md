@@ -41,6 +41,19 @@ Already built the APKs? Skip the build:
 thennow run --pr 123 --base-apk base.apk --head-apk head.apk
 ```
 
+## If it guesses wrong
+
+thennow guesses which part of the app to build. Name it instead:
+
+- `--module :phone`: the Android app module
+- `--variant prodDebug`: the Android build variant (for Flutter: the flavor)
+- `--scheme MyApp`: the iOS scheme (for Flutter: the flavor)
+
+On a slow machine, `THENNOW_SLOW=2 thennow run ...` doubles every wait.
+
+An Expo app has no android or ios folder until it is made: give
+`--setup "npm ci && npx expo prebuild --platform android --no-install"`.
+
 ## Good to know
 
 - A pull request from a fork is not built unless you add `--trust-pr`: building runs its
