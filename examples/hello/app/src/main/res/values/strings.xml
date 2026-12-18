@@ -1,5 +1,21 @@
 <resources>
-    <string name="welcome">Welcome to Hello</string>
+    <string name="cafe_name">Corner Café</string>
+    <string name="cafe_tagline">Fresh coffee, made to order</string>
+    <string name="flat_white">Flat white</string>
+    <string name="flat_white_about">Double shot, silky milk</string>
+    <string name="cold_brew">Cold brew</string>
+    <string name="cold_brew_about">Steeped for 18 hours</string>
+    <string name="croissant">Croissant</string>
+    <string name="croissant_about">Baked this morning</string>
+    <string name="matcha">Matcha latte</string>
+    <string name="matcha_about">Stone-ground, lightly sweet</string>
+    <string name="your_order">Your order</string>
+    <string name="order_line_one">Flat white × 1</string>
+    <string name="order_line_two">Croissant × 2</string>
+    <string name="total">Total</string>
+    <string name="pick_up">Ready for pick-up in 10 minutes</string>
+    <string name="place_order">Place order</string>
     <string name="about">About</string>
     <string name="about_text">A tiny app that thennow is tried on.</string>
+    <string name="about_more">Nothing here is real: no coffee, no orders, no accounts.</string>
 </resources>

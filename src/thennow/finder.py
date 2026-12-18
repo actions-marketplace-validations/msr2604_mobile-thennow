@@ -5,6 +5,7 @@ it, and ranks what it found. It proposes; it does not judge. Whether a screen re
 different is for the recording to show.
 """
 
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -61,12 +62,17 @@ def find(root: Path, changes: list[FileChange], platform: str = "", framework: s
     code_root = root / subdir if subdir else root
     if not code_root.is_dir():
         raise SetupError(f"{subdir!r} is not a folder in the source")
+    if not (platform or framework or _has_app(code_root)):
+        raise SetupError("no Android or iOS app was found in "
+                         + (f"the folder {subdir}" if subdir else "this repository")
+                         + ": give --subdir with the app's folder, or --platform and "
+                         "--framework if it is built in an unusual way")
     how = Framework.parse(framework or guess_framework(code_root)[0], "thennow")
     where = Platform(platform) if platform else guess_platform(code_root, root)
     exts = lang.code_exts(how, where)
     report = Report("", "", where.value, how.value)
 
-    sorted_files = _sort(changes, exts, subdir, report)
+    sorted_files = _sort(changes, exts, subdir, report, code_root)
     if where is Platform.ANDROID:
         sorted_files = _with_resources(code_root, changes, subdir, exts, sorted_files, report)
     if not sorted_files:
@@ -84,13 +90,35 @@ def find(root: Path, changes: list[FileChange], platform: str = "", framework: s
     reaches = _walk(sorted_files, graph, found, report)
     _rank(reaches, graph, found, report)
     _openers(report, source, graph, found)
+    _tell_apart(report.picks + report.others)
     report.unjudged = _unjudged(report)
     return report
+
+
+_APP_MARKS = re.compile(r"(?:^build\.gradle(?:\.kts)?|^settings\.gradle(?:\.kts)?|"
+                        r"^pubspec\.yaml|^package\.json|^Package\.swift|^project\.yml|"
+                        r"^AndroidManifest\.xml|\.xcodeproj|\.xcworkspace)$")
+_NOT_THE_APP = {"node_modules", "build", "Pods", "docs", "website"}
+
+
+def _has_app(folder: Path, depth: int = 3) -> bool:
+    """Is there a file that says "this is a mobile app" in `folder` or near its top?"""
+    for child in sorted(folder.iterdir()):
+        if child.name.startswith(".") or child.name in _NOT_THE_APP:
+            continue
+        if _APP_MARKS.search(child.name):
+            return True
+        if depth > 1 and child.is_dir() and not child.is_symlink() and _has_app(child,
+                                                                                depth - 1):
+            return True
+    return False
 
 
 NO_SCREENS = "no screens were found in this app's code, so nothing can be proposed"
 _NOT_READ = ("not read as the app's code on this platform",
              "the change is outside any declaration (types, imports)")
+OUTSIDE = "outside the app's folder"
+BLIND_IMPORT = "an import changed that cannot be followed by name"
 
 
 def _unjudged(report: Report) -> list[str]:
@@ -103,14 +131,17 @@ def _unjudged(report: Report) -> list[str]:
     unread = report.unread + [s["file"] for s in report.skipped if s["why"] in _NOT_READ]
     if unread:
         out.append("changed code thennow could not read: " + _some(unread))
+    outside = [s["file"] for s in report.skipped if s["why"] == OUTSIDE]
+    if outside:
+        out.append("changed files outside the app's folder, which the app may use: "
+                   + _some(outside))
     if report.unreached:
         out.append("changed code no screen was linked to: " + _some(report.unreached))
     return out
 
 
 _QUIET = ("documentation", "CI or editor settings", "build tooling", "tests or tooling",
-          "only comments, imports or test names changed", "only preview code changed",
-          "outside the app's folder")
+          "only comments, imports or test names changed", "only preview code changed")
 
 
 def worth_reading(report: Report) -> bool:
@@ -150,7 +181,7 @@ def _with_resources(code_root: Path, changes: list[FileChange], subdir: str,
 
 
 def _sort(changes: list[FileChange], exts: tuple[str, ...], subdir: str,
-          report: Report) -> list[FileChange]:
+          report: Report, code_root: Path) -> list[FileChange]:
     """The code files to walk, with paths from the app's folder. Everything else is filed
     in the report."""
     code = []
@@ -158,18 +189,26 @@ def _sort(changes: list[FileChange], exts: tuple[str, ...], subdir: str,
     prefix = f"{subdir.strip('/')}/" if subdir else ""
     for change in changes:
         if prefix and not change.path.startswith(prefix):
-            report.skipped.append({"file": change.path, "why": "outside the app's folder"})
+            # another part of the repository. Docs and CI stay what they are; code, a
+            # package or a resource there may be one the app uses, which is not known
+            kind, why = paths.bucket(change.path, exts)
+            if kind is Bucket.SNAPSHOT:
+                snapshots.append(change.path)
+            else:
+                report.skipped.append({"file": change.path,
+                                       "why": why if kind is Bucket.IGNORED else OUTSIDE})
             continue
         inside = change.path[len(prefix):]
         kind, why = paths.bucket(inside, exts)
         if kind is Bucket.CODE and change.status == "D":
             report.skipped.append({"file": change.path, "why": "removed file"})
-        elif kind is Bucket.CODE and paths.invisible(change.removed, change.added):
-            report.skipped.append({"file": change.path,
-                                   "why": "only comments, imports or test names changed"})
         elif kind is Bucket.CODE:
-            code.append(FileChange(inside, change.status, change.lines, change.removed,
-                                   change.added))
+            walked = _lines(code_root / inside, change)
+            if isinstance(walked, str):
+                report.skipped.append({"file": change.path, "why": walked})
+            else:
+                code.append(FileChange(inside, change.status, walked, change.removed,
+                                       change.added))
         elif kind in (Bucket.DEPENDENCY, Bucket.RESOURCE):
             report.possible.append({"file": change.path, "why": why})
         elif kind is Bucket.SNAPSHOT:
@@ -184,6 +223,31 @@ def _sort(changes: list[FileChange], exts: tuple[str, ...], subdir: str,
         report.hints.append(f"{len(snapshots)} screenshot test images changed, for: "
                             + ", ".join(names[:8]) + ("..." if len(names) > 8 else ""))
     return code
+
+
+def _lines(file: Path, change: FileChange) -> list[int] | str:
+    """The lines of a changed code file to walk from, or why there are none, in words.
+
+    An import that came or went changes what its name means in the whole file, so every
+    line that uses the name is walked from as if it had changed. An unused import leads
+    nowhere. One that brings in no name to follow (a whole file in Dart, a module in
+    Swift, a wildcard) is said, so the change is still read by Claude."""
+    names, blind = paths.imports(change.removed, change.added)
+    quiet = paths.invisible(change.removed, change.added)
+    uses: list[int] = []
+    if names:
+        word = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in sorted(names)) + r")\b")
+        try:
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        uses = [n for n, line in enumerate(text.split("\n"), 1)
+                if paths.draws(line) and word.search(line)]
+    if not quiet:
+        return sorted({*change.lines, *uses})
+    if uses:
+        return uses
+    return BLIND_IMPORT if blind else "only comments, imports or test names changed"
 
 
 def _walk(files: list[FileChange], graph: CodeGraph, found: Surfaces,
@@ -259,6 +323,22 @@ def _rank(reaches: list[walk.Reach], graph: CodeGraph, found: Surfaces,
         report.pr_class = PrClass.NO_SOURCE
     else:
         report.pr_class = PrClass.NONE
+
+
+def _tell_apart(picks: list[Pick]) -> None:
+    """Two screens with one name (`feature/a/Saved.kt`, `feature/b/Saved.kt`) are told
+    apart by their folders. A run keeps a screen's recording, path and result under its
+    name, so two that share one would share those too."""
+    by_name: dict[str, list[Pick]] = {}
+    for pick in picks:
+        by_name.setdefault(pick.name, []).append(pick)
+    for name, same in by_name.items():
+        if len(same) < 2:
+            continue
+        folders = [Path(p.file).parent.parts for p in same]
+        for pick, folder in zip(same, folders, strict=True):
+            own = [part for part in folder if not all(part in other for other in folders)]
+            pick.name = f"{name} ({'/'.join(own) or pick.file})"
 
 
 def _openers(report: Report, source: SourceMap, graph: CodeGraph, found: Surfaces) -> None:

@@ -1,5 +1,5 @@
 {
- "about": "Merged pull requests with the screens a person judged to change, from the feasibility test of 2026-12-10 (docs/feasibility/raw). `truth` lists finder screen names; any one of them among the picks counts as found, and recall is the share of them picked. `shell` means the app shell is enough. `no_source` means flagging the PR as a change with no source to walk (a library bump, a translation) is an honest answer. Truth came from reading each PR and its diff, not from running the app. Where a change shows on many screens (a status row, a feed skeleton) truth lists the main ones, not all.",
+ "about": "Merged pull requests with the screens a person judged to change, from a first study on 2026-12-10. `truth` lists finder screen names; any one of them among the picks counts as found, and recall is the share of them picked. `shell` means the app shell is enough. `no_source` means flagging the PR as a change with no source to walk (a library bump, a translation) is an honest answer. Truth came from reading each PR and its diff, not from running the app. Where a change shows on many screens (a status row, a feed skeleton) truth lists the main ones, not all. The last three apps (Flutter, Android Views, UIKit) were added on 2026-12-18 the same way: truth was written from each PR's diff before the finder was run on it, and was not changed after. Each of their cases has a `note` saying what a user would see.",
  "apps": {
   "nowinandroid": {
    "repo": "android/nowinandroid",
@@ -266,6 +266,288 @@
      "kind": "none",
      "visible": false,
      "truth": []
+    }
+   ]
+  },
+  "wger": {
+   "repo": "wger-project/flutter",
+   "platform": "android",
+   "framework": "flutter",
+   "cases": [
+    {
+     "pr": 1359,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "ExerciseDetailScreen"
+     ],
+     "note": "Exercise detail: the big play icon now disappears once the exercise video is playing."
+    },
+    {
+     "pr": 1022,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "MeasurementEntriesScreen"
+     ],
+     "note": "Measurement entries: after its category is deleted the screen closes instead of staying as a dead/error screen."
+    },
+    {
+     "pr": 1429,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "GymModeScreen"
+     ],
+     "note": "Gym mode log page: the number pad closes after a set is saved."
+    },
+    {
+     "pr": 1203,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "FormScreen",
+      "NutritionalPlanScreen"
+     ],
+     "note": "Ingredient search results and the ingredient details dialog now show the brand; seen in the add-ingredient / log-ingredient forms (hosted by FormScreen, opened from the plan and the dashboard) and from the plan's meal items."
+    },
+    {
+     "pr": 1441,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "NutritionalDiaryScreen",
+      "NutritionalPlanScreen"
+     ],
+     "note": "Diary entry rows show the entry's comment as a muted line; the row is used in the nutrition diary and in the expanded meal on the plan screen."
+    },
+    {
+     "pr": 1186,
+     "kind": "shell",
+     "visible": true,
+     "truth": [
+      "shell"
+     ],
+     "note": "App-wide locale resolution on MaterialApp plus Android per-app language config: the whole app's language can change (first device language, Android 13 per-app language setting)."
+    },
+    {
+     "pr": 1313,
+     "kind": "logic",
+     "visible": false,
+     "truth": [],
+     "note": "Auth teardown no longer awaits the PowerSync disconnect (deadlock fix on a rejected refresh token); no screen draws differently."
+    },
+    {
+     "pr": 1314,
+     "kind": "logic",
+     "visible": false,
+     "truth": [],
+     "note": "Drops legacy workout-session columns from the local schema and model; nothing on screen changes."
+    },
+    {
+     "pr": 1226,
+     "kind": "none",
+     "visible": false,
+     "truth": [],
+     "note": "CI only: actions/checkout bumped in the workflow files."
+    },
+    {
+     "pr": 1266,
+     "kind": "none",
+     "visible": false,
+     "truth": [],
+     "note": "Tests only: new unit and widget tests for measurements."
+    }
+   ]
+  },
+  "apps-android-wikipedia": {
+   "repo": "wikimedia/apps-android-wikipedia",
+   "platform": "android",
+   "framework": "native-views",
+   "cases": [
+    {
+     "pr": 7251,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "LoginActivity"
+     ],
+     "note": "Log in: the Log in button stays disabled after a failed attempt while a field is empty."
+    },
+    {
+     "pr": 7153,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "ReadingListFragment",
+      "ReadingListActivity"
+     ],
+     "note": "Reading list: 'sort by date added' now sorts in the direction its menu label says. Fragment and Activity are the same screen."
+    },
+    {
+     "pr": 7144,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "EditSummaryFragment",
+      "EditSectionActivity"
+     ],
+     "note": "Edit summary step: the 'minor edit' checkbox is dimmed and disabled when the user may not mark minor edits. Fragment and Activity are the same screen."
+    },
+    {
+     "pr": 6570,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "ReferenceDialog",
+      "FeedFragment",
+      "YearInReviewActivity"
+     ],
+     "note": "Dot pager indicators get wider spacing: references popup on an article, the On this day / Suggested edits / games cards in the Explore feed (XML and Compose), and the Year in Review deck (Compose)."
+    },
+    {
+     "pr": 7170,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "PageFragment",
+      "LinkPreviewDialog",
+      "ReadingListFragment",
+      "GalleryActivity",
+      "HomeFragment"
+     ],
+     "note": "Images no longer stay dimmed after switching from a dark theme back to light; every screen that loads images through the image service (article lead image, link preview, reading list rows, gallery, feed cards are the main ones)."
+    },
+    {
+     "pr": 6384,
+     "kind": "shell",
+     "visible": true,
+     "truth": [
+      "shell"
+     ],
+     "note": "With 'match system theme' on and the system in dark mode, the whole app now turns Dark instead of Black (also when the switch is flipped in the theme chooser)."
+    },
+    {
+     "pr": 7262,
+     "kind": "logic",
+     "visible": false,
+     "truth": [],
+     "note": "ActiveTimer reads elapsedRealtime() instead of wall-clock time; only measured durations change."
+    },
+    {
+     "pr": 7226,
+     "kind": "logic",
+     "visible": false,
+     "truth": [],
+     "note": "Error reports sent to logstash carry one more field; nothing on screen."
+    },
+    {
+     "pr": 7276,
+     "kind": "none",
+     "visible": false,
+     "truth": [],
+     "note": "CI only: setup-gradle action updated in the workflow files."
+    },
+    {
+     "pr": 7178,
+     "kind": "none",
+     "visible": false,
+     "truth": [],
+     "note": "Instrumented test only (androidTest)."
+    }
+   ]
+  },
+  "kickstarter-ios": {
+   "repo": "kickstarter/ios-oss",
+   "platform": "ios",
+   "framework": "uikit",
+   "cases": [
+    {
+     "pr": 3027,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "LoginToutViewController"
+     ],
+     "note": "Log in / sign up screen: spacing between the Apple button and the email button changes (snapshots updated)."
+    },
+    {
+     "pr": 2818,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "RewardsCollectionViewController"
+     ],
+     "note": "Rewards screen while editing a pledge: a reward that does not ship to the chosen country now says 'Not available in selected country' on its button."
+    },
+    {
+     "pr": 2865,
+     "kind": "screen",
+     "visible": true,
+     "truth": [
+      "ProjectPageViewController"
+     ],
+     "note": "Project page shown full screen (checkout experiment): no black rounded corners behind the pages when pushing and popping into the pledge flow."
+    },
+    {
+     "pr": 2772,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "RewardAddOnSelectionViewController",
+      "PledgeAmountViewController"
+     ],
+     "note": "Shared keyboard 'Done' button style (BaseStyles) becomes borderless on iOS 26; seen above the number pad of the bonus-support amount field, which the add-ons screen embeds (PledgeAmountViewController is that embedded section)."
+    },
+    {
+     "pr": 2781,
+     "kind": "shared",
+     "visible": true,
+     "truth": [
+      "PPOContainerViewController",
+      "ActivitiesViewController"
+     ],
+     "note": "Shared paged container: on iOS 26 the page content runs to the bottom under the tab bar; its only user is the Activity tab (project alerts and activity feed pages)."
+    },
+    {
+     "pr": 2773,
+     "kind": "shell",
+     "visible": true,
+     "truth": [
+      "shell"
+     ],
+     "note": "Root tab bar: labels and icons are laid out correctly on first launch for logged-out users (liquid glass).",
+     "unnamed": [
+      "RootTabBarViewController"
+     ]
+    },
+    {
+     "pr": 2863,
+     "kind": "logic",
+     "visible": false,
+     "truth": [],
+     "note": "Analytics/experiment identity: no anonymous ID is sent to Statsig when tracking consent is denied; nothing on screen."
+    },
+    {
+     "pr": 2973,
+     "kind": "logic",
+     "visible": false,
+     "truth": [],
+     "note": "Refactor: the add-ons query is moved into a helper in the view model; same data, same screen."
+    },
+    {
+     "pr": 2955,
+     "kind": "none",
+     "visible": false,
+     "truth": [],
+     "note": "CI only: CircleCI config syntax."
+    },
+    {
+     "pr": 2929,
+     "kind": "none",
+     "visible": false,
+     "truth": [],
+     "note": "Tests only: scheduler advances added in ProjectPageViewModelTests."
     }
    ]
   }

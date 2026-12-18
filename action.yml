@@ -79,6 +79,10 @@ runs:
           # this event hands a stranger's pull request the repository's secrets
           stop "with pull_request_target thennow does not build the pull request's code: build the APKs in a job without secrets and give them as base-apk and head-apk"
         fi
+        if [ -z "$BASE_APK" ] && [ "$EVENT" = "pull_request" ] && [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ] && [ "$HAS_CLAUDE" = "true" ]; then
+          # the repository is set to send its secrets to pull requests from forks
+          stop "this pull request comes from a fork and this job holds a secret: thennow does not build a stranger's code next to it. Build the APKs in a job without secrets and give them as base-apk and head-apk"
+        fi
         [ "$(git -C "$GITHUB_WORKSPACE" rev-parse --is-shallow-repository)" = "false" ] ||
           stop "check out the full history first: actions/checkout with fetch-depth: 0"
         if [ "$POST" = "true" ] && [ "$EVENT" = "pull_request" ] && [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
@@ -161,7 +165,7 @@ runs:
       run: |
         # thennow keeps secrets out of the model call, so the token goes to Claude Code alone,
         # through this wrapper. Other code of this job runs as the same user and could read the
-        # file: see "Who can see the tokens" in docs/use/github-actions.md.
+        # file: see docs/use/safe-setup.md.
         umask 077
         printf '%s' "$THENNOW_CLAUDE_AUTH" > "$RUNNER_TEMP/thennow-claude-auth"
         cat > "$RUNNER_TEMP/thennow-claude" <<EOF
@@ -211,6 +215,12 @@ runs:
         result="$("$RUNNER_TEMP/thennow-venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"])' \
           "$RUNNER_TEMP/thennow.json" 2>/dev/null || echo "could not verify")"
         echo "result=$result" >> "$GITHUB_OUTPUT"
+        # a token that was saved cut short or has run out shows only when Claude is called
+        why="$("$RUNNER_TEMP/thennow-venv/bin/python" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next((w for w in d["skipped"]+d["notes"] if w.startswith("Claude did not read")), ""))' \
+          "$RUNNER_TEMP/thennow.json" 2>/dev/null || true)"
+        if [ -n "$why" ]; then
+          echo "::warning::${why//$'\n'/ }. If it says the token is not valid, save the secret again: see 'The Claude token' in docs/use/github-actions.md"
+        fi
         exit "$code"
 
     - name: Forget the Claude token

@@ -191,7 +191,7 @@ class Emulator:
             self._sleep(1)
         raise DeviceError(f"{self.serial} did not finish booting in {BOOT_SECONDS} s")
 
-    # ---- the same start for both builds (R16) -------------------------------------------
+    # ---- the same start for both builds --------------------------------------------------
     def prepare(self) -> None:
         """Animations off, screen awake and unlocked, a fixed clean status bar, no error
         dialogs, and the home screen in front (a cold boot is busy for a while)."""

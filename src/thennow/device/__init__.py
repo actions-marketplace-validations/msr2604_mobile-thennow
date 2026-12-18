@@ -1,7 +1,9 @@
 """The devices an app runs on. The recorder uses any of them through `Device`."""
 
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
+
+from thennow.reach import Phone
 
 
 class Device(Protocol):
@@ -10,7 +12,7 @@ class Device(Protocol):
     status_bar: float            # its share of the screen's height, left out of comparisons
 
     @property
-    def phone(self) -> Any: ...          # looks and touches (reach.Phone)
+    def phone(self) -> Phone: ...        # looks and touches
 
     def start(self) -> None: ...
 

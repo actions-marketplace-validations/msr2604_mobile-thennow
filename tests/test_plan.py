@@ -11,11 +11,12 @@ from journey_core.llm import ClaudeCodeLLM, Request
 from journey_core.screen import Element, Observation
 from journey_core.testing import FakeLLM
 
-from thennow import finder, gitio, plan
+from thennow import finder, gitio, journeys, plan
 from thennow.plan import Reading, merge, missing
 from thennow.reach import Found, Goal, Runner, Step, describe
 from thennow.report import Pick, PrClass, Report
 from thennow.run import Recorder
+from thennow.session import Session
 from thennow.verdict import NEEDS_SIGN_IN, NOT_COMPARED, Journey
 
 
@@ -210,6 +211,12 @@ def test_docs_and_tests_are_not_worth_a_call() -> None:
     assert finder.worth_reading(report(pick("A")))
 
 
+def at(device: object, runner: Runner, folder: Path = Path("/nowhere")) -> Session:
+    """A session on a stand-in device, with no string table to read."""
+    return Session(device, "pkg", folder, lambda _m: None,        # type: ignore[arg-type]
+                   runner=runner, strings={})
+
+
 # ---- the recorder uses it ------------------------------------------------------------------------
 def recorder(tmp_path: Path, reader: FakeLLM, monkeypatch: pytest.MonkeyPatch) -> Recorder:
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None, reader=reader)
@@ -229,7 +236,7 @@ def test_the_plan_becomes_journeys_with_their_way_there(
     assert rec.budget[0] == calls - 1                      # it counts as a model call
     assert rec.calls == 1
     run = type("R", (), {"notes": [], "skipped": []})()
-    saved, lists = rec._plan(rep, run)
+    saved, lists = journeys.plan(rep, run)
     assert (saved.name, saved.why, saved.status) == ("SavedRoute", "bigger title", NOT_COMPARED)
     assert [t["words"] for t in saved.route] == ["Skip", "any topic"]
     assert (lists.name, lists.status) == ("Lists", NEEDS_SIGN_IN)
@@ -300,13 +307,12 @@ def test_a_good_plan_costs_one_look_and_is_saved(tmp_path: Path) -> None:
     phone = Phone("Skip", "Saved", "goal")
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     asked: list[Request] = []
-    rec._llm = FakeLLM(lambda r: asked.append(r) or {  # type: ignore[func-returns-value]
+    rec.ways.llm = FakeLLM(lambda r: asked.append(r) or {  # type: ignore[func-returns-value]
         "move": "done", "element": -1, "needs_sign_in": False, "reason": ""})
     device = type("D", (), {"fresh": lambda _s, _a: setattr(phone, "at", 0),
                             "launch": lambda _s, _a: None})()
-    run = type("R", (), {"app": "pkg"})()
-    found: Found = rec._path(run, Journey("Saved", route=taps("Skip", "Saved")), device,
-                             on(phone), {})
+    found: Found = rec.ways.path(at(device, on(phone)),
+                                 Journey("Saved", route=taps("Skip", "Saved")))
     assert found.steps == [Step("tap", "Skip"), Step("tap", "Saved")]
     assert len(asked) == rec.calls == 1
     assert "then “Saved”. The first 2 of these taps are made" in asked[0].prefix
@@ -324,10 +330,9 @@ def test_the_explorer_takes_over_where_the_way_breaks() -> None:
 
 def test_calls_that_had_no_model_to_go_to_are_not_counted(tmp_path: Path) -> None:
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
-    rec._llm = FakeLLM(lambda _r: ConfigError("not signed in"))
+    rec.ways.llm = FakeLLM(lambda _r: ConfigError("not signed in"))
     device = type("D", (), {"fresh": lambda _s, _a: None, "launch": lambda _s, _a: None})()
-    run = type("R", (), {"app": "pkg"})()
-    found = rec._path(run, Journey("Saved"), device, on(Phone("Skip")), {})
+    found = rec.ways.path(at(device, on(Phone("Skip"))), Journey("Saved"))
     assert found.steps is None
     assert rec.calls == 0
     assert rec.budget[0] == 0                              # and no other screen is tried
@@ -360,3 +365,12 @@ def test_claude_is_not_given_a_checkout_that_links_out(
     rec._second_reading(rep, "")
     assert llm.requests == []
     assert "app/notes links to a file outside" in rep.unjudged[0]    # never "no change"
+
+
+def test_a_file_claude_names_outside_the_app_is_dropped() -> None:
+    """Claude read a stranger's change: a path it gives is never followed out of the app."""
+    for file in ("../../etc/hosts", "/etc/hosts", "~/.ssh/id_ed25519"):
+        said = plan._screen({"name": "Home", "file": file, "taps": []}, "")
+        assert (said.name, said.file) == ("Home", "")
+    assert plan._screen({"name": "Home", "file": "app/Home.kt", "taps": []}, "").file == \
+        "app/Home.kt"

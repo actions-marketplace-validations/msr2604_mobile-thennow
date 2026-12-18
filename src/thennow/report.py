@@ -73,7 +73,7 @@ _OUT = {"sign_in": "needs sign-in", "internal": "developer screen",
 def render(report: Report, everything: bool = False) -> str:
     """The report as text for a terminal."""
     out = [f"{report.framework} on {report.platform}, {report.base[:10]}..{report.head[:10]}",
-           f"Class: {report.pr_class.value} ({_SAYS[report.pr_class]})", ""]
+           f"In short: {_SAYS[report.pr_class]}", ""]
     shown = report.picks + (report.others if everything else [])
     for n, pick in enumerate(shown, 1):
         hops = "its own code" if pick.hops == 0 else f"{pick.hops} step{'s'[:pick.hops != 1]} away"
@@ -90,17 +90,17 @@ def render(report: Report, everything: bool = False) -> str:
     if shown:
         out.append("")
     for chain in report.shell:
-        out.append(f"App shell: {' -> '.join(chain)}")
+        out.append(f"On every screen (the app's frame): {' -> '.join(chain)}")
     if report.unreached:
-        out.append("No screen runs: " + ", ".join(report.unreached))
+        out.append("Changed code that no screen uses: " + ", ".join(report.unreached))
     for item in report.possible:
-        out.append(f"Possible change: {item['file']} ({item['why']})")
+        out.append(f"May change a screen: {item['file']} ({item['why']})")
     for why in report.unjudged:
         out.append(f"Could not judge: {why}")
     for hint in report.hints:
         out.append(f"Hint: {hint}")
     if report.skipped:
-        out.append(f"Not walked: {len(report.skipped)} file{'s'[:len(report.skipped) != 1]}")
+        out.append(f"Left out: {len(report.skipped)} file{'s'[:len(report.skipped) != 1]}")
         for item in report.skipped[:12 if not everything else None]:
             out.append(f"    {item['file']} ({item['why']})")
     for note in report.notes:

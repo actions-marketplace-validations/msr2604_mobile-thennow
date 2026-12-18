@@ -110,8 +110,19 @@ def write_commit(repo: Path, commit: str, dest: Path) -> None:
 
 
 def resolve(repo: Path, name: str) -> str:
-    """The full id of commit `name`."""
-    return run("git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}", cwd=repo).strip()
+    """The full id of commit `name`. A name git does not know is said in plain words:
+    it is the first thing a new user gets wrong."""
+    if not repo.is_dir():
+        raise SetupError(f"{repo} is not a folder")
+    try:
+        return run("git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}",
+                   cwd=repo).strip()
+    except SetupError as err:
+        if "not a git repository" in str(err):
+            raise SetupError(f"{repo} is not a git repository: run thennow in the app's "
+                             "repository, or give --repo") from err
+        raise SetupError(f"there is no commit, branch or tag named {name!r} in {repo} "
+                         "(if it is a branch on GitHub, run `git fetch` first)") from err
 
 
 def has_commit(repo: Path, name: str) -> bool:

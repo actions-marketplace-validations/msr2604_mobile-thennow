@@ -126,9 +126,11 @@ def _screen(said: dict[str, Any], subdir: str) -> Pick:
     prefix = f"{subdir.strip('/')}/" if subdir else ""
     taps = [{"words": _words(t.get("words"), 80), "fixed": bool(t.get("fixed"))}
             for t in said.get("taps") or [] if isinstance(t, dict) and _words(t.get("words"), 80)]
+    file = _words(said.get("file"), 200).removeprefix(prefix)
+    if file.startswith(("/", "~")) or ".." in Path(file).parts:
+        file = ""                # a path out of the app's folder is not a place in the app
     return Pick(_words(said.get("name"), 80), SCREEN, "read", 0,
-                "sign_in" if said.get("needs_account") else "in",
-                _words(said.get("file"), 200).removeprefix(prefix), 0, [], [],
+                "sign_in" if said.get("needs_account") else "in", file, 0, [], [],
                 why=_words(said.get("why"), 160), route=taps[:TAPS])
 
 

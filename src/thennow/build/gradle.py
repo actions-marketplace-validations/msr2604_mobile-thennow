@@ -2,7 +2,7 @@
 
 thennow builds in its own copy of the repository (`workspace.py`), never in the user's
 checkout. The variant is the demo one when the project has a demo flavor, because that one
-needs no sign-in (R13); `--variant` names another.
+needs no sign-in; `--variant` names another.
 """
 
 import json

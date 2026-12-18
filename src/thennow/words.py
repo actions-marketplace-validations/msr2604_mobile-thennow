@@ -41,9 +41,13 @@ def shown(root: Path, files: list[str], strings: dict[str, str] | None = None) -
     """Words the code of `files` puts on screen, in the order it names them."""
     known = strings if strings is not None else table(root)
     found: list[str] = []
+    inside = root.resolve()
     for rel in files:
         path = root / rel
-        if path.is_symlink() or not path.is_file():
+        # a name may come from Claude, which read a stranger's change: only the app's own
+        # files are read, never a link and never a path that leads out of the folder
+        if (path.is_symlink() or not path.is_file()
+                or not path.resolve().is_relative_to(inside)):
             continue
         code = _COMMENT.sub("", path.read_text(encoding="utf-8", errors="ignore"))
         found += _named(code, known)

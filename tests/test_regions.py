@@ -9,7 +9,9 @@ import pytest
 
 from thennow import regions, verdict
 from thennow.reach import Found
-from thennow.run import CHANGED, NOT_COMPARED, SAME, Journey, Recorder, Take
+from thennow.run import Recorder
+from thennow.session import Session, Take
+from thennow.verdict import CHANGED, NOT_COMPARED, SAME, Journey
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -118,14 +120,16 @@ def _run_with(tmp_path: Path, pictures: list[bytes]) -> tuple[Journey, list[str]
 
     device = Device()
 
-    def take(*_a: object, **_k: object) -> Take:
-        order.append(device.installed)
-        return Take(None, [(pictures[len(order) - 1], True)])
+    class Quiet(Session):
+        def find_boot(self) -> None: ...
+
+        def take(self, *_a: object, **_k: object) -> Take:
+            order.append(device.installed)
+            return Take(None, [(pictures[len(order) - 1], True)])
 
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
-    rec._take = take                                              # type: ignore[method-assign]
-    rec._path = lambda *_a: Found([], "launch")                   # type: ignore[method-assign]
-    rec._boot = lambda *_a: 0.0                                   # type: ignore[method-assign]
+    rec._session = Quiet                                          # type: ignore[method-assign]
+    rec.ways.path = lambda *_a: Found([], "launch")               # type: ignore[method-assign]
     run = type("R", (), {"journeys": [Journey("Home", how="launch")], "platform": "android",
                          "framework": "x", "app": "pkg"})()
     rec._both(run, device, Path("base.apk"), Path("head.apk"), tmp_path)  # type: ignore[arg-type]
@@ -168,5 +172,32 @@ def test_black_is_black_whatever_number_stands_for_it() -> None:
     """GitHub's Linux gives 16 to 235 where a Mac gives 0 to 255."""
     full = bytes([0] * 20 + [255] * 12) * 16               # 32 x 16: 12 white at the right
     narrow = bytes([16] * 20 + [235] * 12) * 16
-    assert regions._count(full, 32, 16, 2, 1) == (0, 192)
-    assert regions._count(narrow, 32, 16, 2, 1) == (0, 192)
+    assert regions._count(full, 32, 16, 2, 1, regions._WHITE) == (0, 192)
+    assert regions._count(narrow, 32, 16, 2, 1, regions._WHITE) == (0, 192)
+    # grey, a faint difference, is 128 on a Mac and 126 on GitHub's Linux: never white
+    grey = bytes([16] * 20 + [126] * 12) * 16
+    assert regions._count(grey, 32, 16, 2, 1, regions._WHITE) == (0, 0)
+    assert regions._count(grey, 32, 16, 2, 1, regions._NOT_BLACK) == (0, 192)
+
+
+def test_a_colour_that_shifts_a_little_over_a_whole_area_is_a_change() -> None:
+    """A background from white to light grey, a button a shade darker: every pixel moves
+    by less than a clear difference, and all of them move."""
+    grey = regions.grid(png(), png((0, 0, W, H, (233, 233, 233))))
+    assert regions.boxes(grey) == [(0, 0, W, H)]
+    button = regions.grid(png((40, 300, 200, 364, (0x1A, 0x73, 0xE8))),
+                          png((40, 300, 200, 364, (0x0A, 0x63, 0xD8))))
+    assert len(regions.boxes(button)) == 1
+
+
+def test_faint_pixels_here_and_there_are_not_a_change() -> None:
+    """Scattered faint pixels (the edge of a letter drawn a little differently) fill no
+    block, so they are chance."""
+    specks = [(x, y, x + 4, y + 4, (240, 240, 240)) for x in range(8, W, 40)
+              for y in range(8, H, 40)]
+    assert regions.boxes(regions.grid(png(), png(*specks))) == []
+
+
+def test_a_small_badge_is_a_change() -> None:
+    g = regions.grid(png(), png((300, 40, 308, 48, RED)))      # 64 pixels of 204 800
+    assert len(regions.boxes(g)) == 1

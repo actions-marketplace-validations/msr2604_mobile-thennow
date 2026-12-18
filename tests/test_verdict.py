@@ -6,11 +6,14 @@ from typing import Any
 
 import pytest
 
+from thennow import journeys as planning
 from thennow import publish, regions, verdict
+from thennow.options import Options
 from thennow.reach import Found, Step
 from thennow.report import Pick, PrClass, Report
 from thennow.run import Recorder
-from thennow.run import Take as Recording
+from thennow.session import Session
+from thennow.session import Take as Recording
 from thennow.verdict import (
     AFTER,
     AFTER_ONLY,
@@ -111,6 +114,8 @@ def test_what_changes_by_itself_on_base_is_left_out() -> None:
     journey = compared(still(clock1), still(clock3), noise=[(still(clock1), still(clock2))])
     assert journey.status == SAME
     assert journey.masked == {"0": 0.1}
+    # "the same" is about what was compared, and says how much was not
+    assert journey.detail == "10% of the screen changes by itself and was left out"
     # a real change next to the clock still shows
     journey = compared(still(clock1), still(b"3aaaXaaaaa"),
                        noise=[(still(clock1), still(clock2))])
@@ -246,22 +251,22 @@ def recorder(tmp_path: Path, takes: dict[str, list[Take]], journeys: list[Journe
     path with no steps."""
     order: list[str] = []
     device = Device()
-    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None, noise=noise)
-    current: list[str] = []
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None,
+                   options=Options(noise=noise))
 
-    def path(_run: object, journey: Journey, *rest: Any) -> Found:
-        current[:] = [journey.name]
-        return (paths or {}).get((journey.name, rest[4]), Found([], "launch"))
+    def path(_session: object, journey: Journey, side: str = "", _moves: int = 0) -> Found:
+        return (paths or {}).get((journey.name, side), Found([], "launch"))
 
-    def take(_device: object, _runner: object, _app: str, _steps: list[Step], dest: Path,
-             *_a: object, **_k: object) -> Recording:
-        name = next(j.name for j in journeys if dest.parent.name == j.name.lower())
-        order.append(f"{device.installed}:{name}")
-        return Recording(*takes[name].pop(0))
+    class Quiet(Session):
+        def find_boot(self) -> None: ...
 
-    rec._take = take                              # type: ignore[method-assign,assignment]
-    rec._path = path                              # type: ignore[method-assign,assignment]
-    rec._boot = lambda *_a: 0.0                   # type: ignore[method-assign]
+        def take(self, _steps: list[Step], screen: str, _tag: str,
+                 record: bool = True) -> Recording:
+            order.append(f"{device.installed}:{screen}")
+            return Recording(*takes[screen].pop(0))
+
+    rec._session = Quiet                          # type: ignore[method-assign]
+    rec.ways.path = path                          # type: ignore[method-assign]
     run = type("R", (), {"journeys": journeys, "platform": "android", "framework": "x",
                          "app": "pkg"})()
     rec._both(run, device, Path("base.apk"), Path("head.apk"), tmp_path)  # type: ignore[arg-type]
@@ -391,9 +396,8 @@ def pick(name: str, scope: str = "in") -> Pick:
 
 
 def planned(tmp_path: Path, report: Report) -> tuple[list[Journey], Run]:
-    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     run = run_of()
-    return rec._plan(report, run), run
+    return planning.plan(report, run), run
 
 
 def test_screens_past_the_limit_are_named_not_dropped(tmp_path: Path) -> None:
@@ -443,7 +447,7 @@ def controls(tmp_path: Path, report: Report) -> list[str]:
         rec.ws.save_path("pkg", name, [Step("tap", name).to_dict()])
     run = run_of()
     run.app = "pkg"
-    return [j.name for j in rec._controls(report, run)]
+    return [j.name for j in planning.controls(report, run, rec.ws, 2, rec.log)]
 
 
 def test_there_is_no_alarm_where_the_finder_cannot_vouch_for_a_screen(tmp_path: Path) -> None:
@@ -473,7 +477,7 @@ def comment(*journeys: dict[str, Any], places: dict[str, str] | None = None,
     run = {"id": "r1", "base": "a" * 40, "head": "b" * 40, "platform": "android",
            "pr_class": "direct", "version": "0.1", "seconds": {}, "journeys": list(journeys),
            **more}
-    return publish.render(run, lambda rel, raw: rel, places or {})
+    return publish.render(Run.from_dict(run), lambda rel, raw: rel, places or {})
 
 
 AFTER_ROW = row("App start", "after only", kind="after")
@@ -560,7 +564,7 @@ def test_words_from_the_app_or_the_change_cannot_rewrite_the_comment() -> None:
 
 def test_the_claim_in_one_sentence() -> None:
     def claim(*journeys: dict[str, Any], **more: Any) -> str:
-        return publish.claim({"journeys": list(journeys), **more})
+        return publish.claim(Run.from_dict({"journeys": list(journeys), **more}))
 
     assert claim(row("S", "unexpected change", kind="control")).startswith(
         "Unexpected change on 1 screen")
@@ -578,7 +582,17 @@ def test_the_local_page_says_the_claim_and_what_was_not_checked(tmp_path: Path) 
            "pr_class": "none", "journeys": [AFTER_ROW],
            "skipped": ["changed code thennow could not read: <b>Search</b>.java"],
            "notes": ["a note"]}
-    text = publish.page(run, tmp_path).read_text(encoding="utf-8")
+    text = publish.page(Run.from_dict(run), tmp_path).read_text(encoding="utf-8")
     assert "<b>thennow could not tell whether this PR changes a screen." in text
     assert "&lt;b&gt;Search&lt;/b&gt;.java" in text
     assert "<li>a note</li>" in text
+
+
+def test_a_change_whose_second_recording_broke_is_not_called_a_change(tmp_path: Path) -> None:
+    """A change must show twice. When the second look could not be taken, it is unknown."""
+    new = b"Xaaaaaaaaa"
+    broken: Take = (None, still(BASE), "step 1 (tap “x”): not on screen")
+    takes: dict[str, list[Take]] = {"Home": [ok(BASE), ok(new), ok(BASE), broken, ok(new)]}
+    journeys, _ = recorder(tmp_path, takes, [Journey("Home", how="launch")])
+    assert journeys[0].status == NOT_COMPARED
+    assert "could not be recorded again" in journeys[0].detail

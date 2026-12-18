@@ -1,9 +1,9 @@
 """Screenshots compared, and videos put side by side.
 
-The comparison is the basic V1 check (R21): two screenshots match when nearly every pixel
+`same` is the plain check: two screenshots match when nearly every pixel
 is the same. There are no boxes and no masked regions here; the status bar is made the
 same on both builds before recording instead (demo mode). Videos are scaled to 720p at
-15 fps and joined with ffmpeg (R19, R20).
+15 fps and joined with ffmpeg.
 """
 
 import shutil

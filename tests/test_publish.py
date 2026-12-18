@@ -2,12 +2,12 @@
 
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 from mobile_screen_graph import SetupError
 
 from thennow import gitio, publish
+from thennow.verdict import Run
 
 
 def git(where: Path, *args: str) -> str:
@@ -28,12 +28,12 @@ def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return place
 
 
-def run_of(tmp_path: Path, name: str, pr: int | None) -> dict[str, Any]:
+def run_of(tmp_path: Path, name: str, pr: int | None) -> Run:
     gif = tmp_path / name / "saved" / "after.gif"
     gif.parent.mkdir(parents=True)
     gif.write_text(name)
-    return {"id": name, "pr": pr, "journeys": [
-        {"name": "Saved", "files": {"after_gif": str(gif), "before": "/gone.mp4"}}]}
+    return Run.from_dict({"id": name, "pr": pr, "journeys": [
+        {"name": "Saved", "files": {"after_gif": str(gif), "before": "/gone.mp4"}}]})
 
 
 def on_branch(remote: Path) -> list[str]:
@@ -78,8 +78,8 @@ def test_a_push_somebody_else_got_in_before_is_made_again(tmp_path: Path, remote
     assert on_branch(remote) == ["pr-7/r1/saved/after.gif", "pr-8/r2/saved/after.gif", "theirs"]
 
 
-RUN = {"id": "r", "base": "a" * 40, "head": "b" * 40, "platform": "android", "pr_class": "none",
-       "version": "0", "journeys": []}
+RUN = Run.from_dict({"id": "r", "base": "a" * 40, "head": "b" * 40, "platform": "android",
+                     "pr_class": "none", "version": "0", "journeys": []})
 
 
 @pytest.mark.parametrize(("found", "call"), [("", "POST"), ("41\n42\n", "PATCH")])
@@ -105,3 +105,10 @@ def test_a_comment_github_does_not_confirm_is_an_error(monkeypatch: pytest.Monke
     monkeypatch.setattr(publish, "gh", lambda: "gh")
     with pytest.raises(SetupError, match="did not confirm"):
         publish.comment(RUN, {}, "me/app", 7)
+
+
+def test_an_address_from_the_app_is_not_made_a_link() -> None:
+    """GitHub turns a bare address into a link: a label must not send a reader anywhere."""
+    said = publish._md("go to https://evil.example or www.evil.example")
+    assert "https://" not in said
+    assert "www." not in said

@@ -62,6 +62,8 @@ def runner(tmp_path: Path) -> Runner:
     ({"HEAD_APK": "a.apk"}, "both base-apk and head-apk"),
     ({"SHALLOW": "true"}, "fetch-depth: 0"),
     ({"EVENT": "pull_request_target"}, "without secrets"),
+    # a repository that sends its secrets to forks: a stranger's build would run next to them
+    ({"HEAD_REPO": "stranger/app"}, "does not build a stranger's code"),
 ])
 def test_what_cannot_work_is_refused_before_anything_runs(runner: Runner, env: dict[str, str],
                                                           said: str) -> None:
@@ -74,7 +76,8 @@ def test_what_cannot_work_is_refused_before_anything_runs(runner: Runner, env: d
 @pytest.mark.parametrize(("env", "post"), [
     ({}, "true"),
     ({"POST": "false"}, "false"),
-    ({"HEAD_REPO": "stranger/app"}, "false"),              # a fork's token cannot write
+    ({"HEAD_REPO": "stranger/app", "HAS_CLAUDE": "false"}, "false"),   # a fork cannot write
+    ({"HEAD_REPO": "stranger/app", "BASE_APK": "a", "HEAD_APK": "b"}, "false"),
     ({"EVENT": "pull_request_target", "HEAD_REPO": "stranger/app", "BASE_APK": "a",
       "HEAD_APK": "b"}, "true"),                           # this event's token can
 ])

@@ -20,7 +20,7 @@ open pull request, or writes a local page when there is none.
 
 1. Open the pull request first if you want the proof posted on it (`gh pr create`).
    Otherwise thennow writes a local page.
-2. Start it in the background. A run takes 5 to 30 minutes, mostly builds:
+2. Run it. A run takes 5 to 30 minutes, mostly builds:
 
    ```bash
    thennow verify --platform android --json thennow-result.json
@@ -40,11 +40,8 @@ open pull request, or writes a local page when there is none.
 
 Exit code 2 is an error before recording (setup, build); its message says what to fix.
 
-With the thennow MCP server, `verify_start` and `verify_status` do steps 2 and 3: start,
-then ask for the status every few minutes until it is `done` or `failed`. The server
-records only the folder it was started for, and writes a local page unless you pass
-`post: true`. From a shell,
-`thennow start` and `thennow status` do the same.
+To not wait on one long command, use `thennow start` (same options, returns at once) and
+then `thennow status` every few minutes until its `state` is `done` or `failed`.
 
 ## Rules
 

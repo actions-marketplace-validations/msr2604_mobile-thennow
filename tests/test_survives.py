@@ -14,8 +14,10 @@ from journey_core.testing import FakeLLM
 from mobile_screen_graph import SetupError
 
 from thennow import cli, finder, media, publish, regions
+from thennow.options import Options
 from thennow.reach import Explorer, Goal, Runner, Step, StepFailed
-from thennow.run import GIVE_UP, Recorder, Take, _reason
+from thennow.run import Recorder
+from thennow.session import GIVE_UP, Session, Take, reason
 from thennow.verdict import (
     AFTER_ONLY,
     CHANGED,
@@ -134,7 +136,8 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
 def recorded(tmp_path: Path, device: Device, *journeys: Journey,
              noise: bool = True) -> tuple[Run, list[str]]:
     said: list[str] = []
-    rec = Recorder(tmp_path / "home", tmp_path, log=said.append, noise=noise)
+    rec = Recorder(tmp_path / "home", tmp_path, log=said.append,
+                   options=Options(noise=noise))
     for name in ("Saved", "Search"):
         rec.ws.save_path("pkg", name, [Step("tap", name).to_dict()])
     run = Run("r", "/app", "a" * 40, "b" * 40, "android", "x", app="pkg",
@@ -166,21 +169,17 @@ def test_a_hiccup_does_not_count_against_a_saved_path(tmp_path: Path) -> None:
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     rec.ws.save_path("pkg", "Saved", [Step("tap", "Saved").to_dict()])
 
-    def fail() -> None:
-        raise NO_ANSWER
-
-    device = Device()
+    device = Device(always("launch"))
     device.build = "base.apk"
-    runner = Runner(device)                                        # type: ignore[arg-type]
-    run = Run("r", "/app", "a", "b", "android", "x", app="pkg")
+    here = Session(device, "pkg", tmp_path, lambda _m: None)       # type: ignore[arg-type]
     with pytest.raises(DeviceError):
-        rec._replay(run, "Saved", [Step("tap", "Saved")], fail, runner)
+        rec.ways.replay(here, "Saved", [Step("tap", "Saved")])
     device.fail = always("tap")
     with pytest.raises(DeviceError):
-        rec._replay(run, "Saved", [Step("tap", "Saved")], lambda: None, runner)
+        rec.ways.replay(here, "Saved", [Step("tap", "Saved")])
     assert rec.ws.stale() == {}
     device.fail = lambda _j, _n: None
-    assert rec._replay(run, "Saved", [Step("tap", "Gone")], lambda: None, runner)
+    assert rec.ways.replay(here, "Saved", [Step("tap", "Gone")])
     assert rec.ws.stale() == {"pkg": {"Saved": 1}}         # a tap that is not there does
 
 
@@ -256,7 +255,7 @@ def test_an_unconfirmed_difference_is_neither_a_change_nor_an_alarm(tmp_path: Pa
     run, _ = recorded(tmp_path, device, Journey("Saved"), Journey("Search", CONTROL, how="saved"))
     for journey in run.journeys:
         assert journey.status == NOT_COMPARED
-        assert "looks different, but the device failed" in journey.detail
+        assert "looks different, but it could not be recorded again" in journey.detail
         assert "shot_after" not in journey.files
     device = Device()
     device.fail = fails_after_head(device)
@@ -284,11 +283,10 @@ def test_a_screen_found_on_head_only_is_not_new_when_base_could_not_be_tried(
     device.fail = fails_after_head(device)
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     journey = Journey("Deep", status=NOT_REACHED, detail="on base: not reached in 4 moves")
-    run = Run("r", "/app", "a" * 40, "b" * 40, "android", "x", app="pkg", journeys=[journey])
     device.build = "head.apk"
     device.asked["install head.apk"], device.done = 1, ["install head.apk"]
-    rec._finish(run, device, Runner(device),                       # type: ignore[arg-type]
-                (Path("base.apk"), Path("head.apk")), tmp_path, [journey], 0.0, {}, {},
+    here = Session(device, "pkg", tmp_path, lambda _m: None)       # type: ignore[arg-type]
+    rec._finish(here, (Path("base.apk"), Path("head.apk")), [journey], {}, {},
                 {"Deep": [(b"x", True)]})
     assert journey.status == NOT_COMPARED
     assert "launch" not in device.done                     # head is still on the device
@@ -368,7 +366,7 @@ def test_the_changed_app_alone_may_fail_to_record(tmp_path: Path,
     device = Device(always("launch"))
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     monkeypatch.setattr(rec, "_kind", lambda _r: type("K", (), {"device": lambda _s: device})())
-    monkeypatch.setattr(rec, "_build", lambda *_a: [Path("head.apk")])
+    monkeypatch.setattr(rec.builds, "get", lambda *_a: [Path("head.apk")])
     run = Run("r", "/app", "a" * 40, "b" * 40, "android", "x", app="pkg")
     rec._after_only(run, None, "", tmp_path, time.monotonic())     # type: ignore[arg-type]
     assert run.journeys[0].status == AFTER_ONLY
@@ -414,17 +412,17 @@ def test_the_two_kinds_of_failure_are_told_apart() -> None:
 
 
 def test_only_losses_in_a_row_end_the_run(tmp_path: Path) -> None:
-    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    here = Session(Device(), "pkg", tmp_path, lambda _m: None)     # type: ignore[arg-type]
 
     def fail() -> str:
         raise NO_ANSWER
 
     for _ in range(3 * GIVE_UP):                           # a loss, then something that works
-        assert rec._safely("a", fail) is None
-        assert rec._safely("b", lambda: "done") == "done"
+        assert here.safely("a", fail) is None
+        assert here.safely("b", lambda: "done") == "done"
     for _ in range(GIVE_UP):
-        assert rec._safely("a", fail) is None
-    assert rec._safely("b", lambda: "done") is None        # gone: not even tried
+        assert here.safely("a", fail) is None
+    assert here.safely("b", lambda: "done") is None        # gone: not even tried
 
 
 def test_a_search_passes_device_trouble_on(tmp_path: Path) -> None:
@@ -449,4 +447,34 @@ def test_a_search_passes_device_trouble_on(tmp_path: Path) -> None:
     (f"could not open {Path.home()}/x", "could not open ~/x"),
 ])
 def test_the_reason_holds_nothing_of_this_machine(error: str, said: str) -> None:
-    assert _reason(DeviceError(error)) == said
+    assert reason(DeviceError(error)) == said
+
+
+# ---- a picture of something else is not a picture of the app ------------------------------------
+class Closing(Device):
+    """The app closes right after it starts, on the builds named: the home screen shows."""
+
+    def __init__(self, *builds: str) -> None:
+        super().__init__()
+        self.closes = builds
+
+    def observe(self, screenshot: bool = True) -> Observation:
+        if self.build not in self.closes:
+            return super().observe(screenshot)
+        return Observation(b"home screen" if screenshot else b"", (),
+                           "com.android.launcher3", (10, 20))
+
+
+def test_an_app_that_closes_on_both_builds_is_not_called_the_same(tmp_path: Path) -> None:
+    start = Journey("App start", how="launch")
+    run, _ = recorded(tmp_path, Closing("base.apk", "head.apk"), start)
+    assert start.status == NOT_REACHED
+    assert "the app is not on screen" in start.detail
+    assert outcome(run) == UNVERIFIED
+
+
+def test_an_app_that_closes_only_after_the_change_is_a_finding(tmp_path: Path) -> None:
+    start = Journey("App start", how="launch")
+    recorded(tmp_path, Closing("head.apk"), start)
+    assert start.status == CHANGED
+    assert "worked on base failed on head: at launch: the app is not on screen" in start.detail

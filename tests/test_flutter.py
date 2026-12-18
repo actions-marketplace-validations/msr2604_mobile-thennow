@@ -8,7 +8,7 @@ from thennow import surfaces
 from thennow.build import flutter
 from thennow.graph import CodeGraph, Decl
 from thennow.lang import dart
-from thennow.run import Recorder
+from thennow.options import Options
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -213,9 +213,5 @@ def test_build_arguments_reach_flutter_build_and_keep_their_own_cache(
     define = "--dart-define=LICHESS_HOST=lichess.org"
     flutter.build(tmp_path, tmp_path, tmp_path / "build.log", [define])
     assert ran[0][1][-1] == define
-    repo = tmp_path / "app"
-    repo.mkdir()
-    plain = Recorder(tmp_path / "home", repo, log=lambda _m: None)
-    other = Recorder(tmp_path / "home", repo, log=lambda _m: None, build_args=[define])
-    assert plain.build_tag == ""
-    assert other.build_tag.startswith("-")
+    assert Options().build_tag() == ""
+    assert Options(build_args=(define,)).build_tag().startswith("-")

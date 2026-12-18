@@ -10,9 +10,10 @@ Under section 4(d) of that license, any redistribution of this work or of a work
 from it must carry a readable copy of the attribution notices in this NOTICE file. Please
 keep this file, and the credit above, in copies, forks and derived products.
 
-The files under docs/feasibility describe pull requests in Now in Android, Ice Cubes and
-the Bluesky social app. Those projects belong to their own authors and are under their own
-licenses. No code from them is included here.
+eval/golden.json and docs/results.md describe pull requests of open-source apps (Now in
+Android, Ice Cubes, Bluesky, wger, Wikipedia for Android, Kickstarter for iOS and others).
+Those projects belong to their own authors and are under their own licenses. No code from
+them is included here.
 
 App names are the trademarks of their owners. mobile-thennow is not affiliated with or
 endorsed by the makers of the apps it is tested on.

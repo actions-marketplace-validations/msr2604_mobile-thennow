@@ -2,7 +2,7 @@
 base builds, and saved paths to screens.
 
 The copy is a `git clone --shared` of the user's repository: it borrows the objects, so it
-costs little disk, and it never changes the user's checkout or their build folders (R29).
+costs little disk, and it never changes the user's checkout or their build folders.
 Base and head are built in the same copy one after the other, so the second build is
 incremental.
 """
@@ -117,7 +117,7 @@ class Workspace:
         facts.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         return dest
 
-    # ---- saved paths (R12) ------------------------------------------------------------
+    # ---- saved paths -------------------------------------------------------------------
     def saved_paths(self) -> dict[str, Any]:
         return _read(self.paths_file)
 

@@ -1,20 +1,22 @@
 # thennow on GitHub Actions
 
-Every pull request gets one comment with before and after videos of the screens it
-changes. Android, on GitHub's own Linux machines. Nothing to install.
+Every pull request gets one comment with before and after pictures of the screens it
+changes. Android apps, on GitHub's own Linux machines. Nothing to install.
 
-## What the comment shows
-
-- **A screen changed:** two pictures side by side, before and after, with a before/after
-  video folded underneath.
-- **A screen looks the same:** only a video of the app after the PR.
-- **Every screen the PR reaches looks the same:** "✅ No visible change".
-- **The PR touches no screen:** "✅ No UI or experience change expected", with a video of
-  the app after the PR. This comes from reading the code; nothing is compared.
-- **thennow could not check something:** it says so and lists what and why, and never
-  shows a ✅. Examples: a screen it could not reach, a screen behind sign-in, more than 5
-  screens in one PR, or changed code it cannot read (Java, Objective-C, native code in a
-  React Native or Flutter app).
+```mermaid
+sequenceDiagram
+    participant PR as 📝 Pull request
+    participant T as 🎬 thennow (GitHub Actions)
+    participant C as 🤖 Claude
+    participant E as 📱 Emulator
+    PR->>T: opened or updated
+    T->>C: which screens does this change touch?
+    C-->>T: the screens, and the taps to reach them
+    T->>T: build the app before and after
+    T->>E: open each screen on both builds
+    E-->>T: pictures and videos
+    T->>PR: 💬 one comment
+```
 
 ## 1. Add the workflow
 
@@ -35,105 +37,124 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0             # thennow compares the PR with its base
-      - uses: msr2604/mobile-thennow@v1
+          fetch-depth: 0             # thennow compares the pull request with its base
+      - uses: msr2604/mobile-thennow@main
         with:
           claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-thennow builds both versions of the app itself (Gradle, Flutter or React Native), with JDK 17.
-For another one, set `java-version: 21`. For Flutter, add a Flutter setup step with your version before it.
+thennow builds both versions of the app itself (Gradle, Flutter or React Native).
 
-It builds in its own clean copy of the repository. A file that is not in git, such as
-`google-services.json`, must be put there with `setup`:
+## 2. The Claude token
+
+Claude reads each change to plan which screens to record and what to tap. It needs a token
+from a paid Claude plan (Pro or Max). On your own computer, in the app's folder:
+
+```bash
+claude setup-token
+```
+
+Copy the token it prints, then save it as a secret:
+
+```bash
+pbpaste | tr -d '[:space:]' | gh secret set CLAUDE_CODE_OAUTH_TOKEN
+```
+
+> ⚠️ **Use this command, do not paste the token by hand.** The token is long and wraps over
+> two lines in the terminal. Pasted by hand, half of it gets lost and Claude answers
+> "token is not valid". On Linux use `xclip -o -selection clipboard` in place of `pbpaste`.
+
+Claude can only read the source and choose taps in the app. It cannot run commands.
+
+## 3. Open a pull request
+
+After about 10 to 20 minutes the comment appears. This is what it can say:
+
+| The comment says | It means |
+|---|---|
+| **N screens changed** | Before and after pictures, with a video folded underneath |
+| ✅ **No visible change** | Every screen the pull request reaches was compared and looks the same |
+| ✅ **No UI or experience change expected** | The pull request touches no screen (from reading the code). A video shows the app after it |
+| ⚠️ **Not everything could be checked** | Something could not be compared. It lists what and why, and never shows a ✅ |
+| 🚨 **Unexpected change** | A screen the pull request should not touch looks different |
+
+In the job's log, the line `Claude read the change: ...` tells you the token works. A
+yellow warning that starts with "Claude did not read this change" tells you it does not.
+
+Something else? See [Troubleshooting](troubleshooting.md).
+
+## Common changes
+
+**A file that is not in git** (such as `google-services.json`). thennow builds in its own
+clean copy of the repository, so put the file there with `setup`:
 
 ```yaml
           setup: cp "$GITHUB_WORKSPACE/app/google-services.json" app/
 ```
 
-## 2. Faster: give it the APKs you already build
+**Another JDK:** `java-version: 21`. **Flutter:** add your Flutter setup step before thennow.
 
-If your CI already builds the app, pass the two APKs. thennow then builds nothing, so it
-needs no JDK, no Flutter and no build flags. The base APK is the app as it was where the
-pull request's branch left the base branch.
+**The app is in a subfolder:** `subdir: apps/mobile`.
+
+**You already build the app in CI.** Pass the two APKs and thennow builds nothing. The base
+APK is the app as it was where the pull request's branch left the base branch.
 
 ```yaml
-      - uses: msr2604/mobile-thennow@v1
+      - uses: msr2604/mobile-thennow@main
         with:
           base-apk: base/app-debug.apk
           head-apk: head/app-debug.apk
           claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-## 3. The AI token
+## Tokens and pull requests from strangers
 
-Claude reads each change to plan which screens to record and what to tap, and finds its way
-where the plan does not hold. It needs a Claude Code token:
+A build runs the pull request's code. In the workflow above it runs in the same job as
+your tokens. That is fine when only people you trust can push branches. If not, use the
+[two-job setup](safe-setup.md): one job builds without secrets, the other records.
 
-1. On your laptop: `claude setup-token`
-2. In the repo: Settings > Secrets and variables > Actions > New secret,
-   name `CLAUDE_CODE_OAUTH_TOKEN`. Paste it as one line.
-
-Claude can only read the source (no commands, no other files) and choose taps in the app.
-
-Without the token thennow still runs, with less: it names screens by walking the code, and
-reaches only the first screen and screens it has directions for. It then never says "no UI
-change", because nobody read the change.
+Pull requests **from forks** get no secrets from GitHub, so they are recorded without
+Claude and without a comment. The report is kept as an artifact.
 
 ## What it costs
 
-- Public repos: free.
-- Private repos: GitHub's monthly free minutes, then about 1 cent a minute on Linux.
-- A run takes about 2 minutes to set up, two builds of your app, and then about 3 minutes a
-  screen. A tiny sample app with one changed screen took 8 minutes in all. The next push to the same pull request is faster: its base
-  build and its directions are kept.
-- The AI uses your Claude plan: one call to read the change, then a few for each screen, and
-  never more than 40 a run.
+- **GitHub minutes.** Public repositories: free. Private: your monthly free minutes, then
+  about 1 cent a minute.
+- **Time.** About 2 minutes to set up, two builds of your app, then about 3 minutes a
+  screen. The tiny example app took 8 minutes. The next push to the same pull request is
+  faster: its base build and the taps it learned are kept.
+- **Claude.** Your Claude plan: one call to read the change, a few for each screen, never
+  more than 40 a run.
 
-## Options
+## All options
 
 | Input | Default | What it does |
 |---|---|---|
+| `claude-token` | empty | lets Claude read the change and find screens |
 | `base-apk`, `head-apk` | empty | APKs built by an earlier step; then nothing is built |
 | `setup` | empty | a command that prepares thennow's clean copy for building |
 | `build-args` | empty | more build arguments, one per line |
 | `java-version` | `17` | the JDK to build with; empty: the job's own `JAVA_HOME` |
 | `subdir` | empty | where the app sits, if not at the top |
-| `claude-token` | empty | lets Claude read the change and find screens |
-| `controls` | `2` | screens the PR should not touch, replayed as an alarm |
+| `controls` | `2` | screens the pull request should not touch, replayed as an alarm |
 | `fail-on-alarm` | `true` | fail the job when one of those screens changed |
 | `post` | `true` | post the comment; `false` keeps the report as an artifact only |
 | `github-token` | the job's token | reads the pull request, pushes the videos, comments |
 
-The output `result` is one of:
+The step's output `result` is one of `changed`, `no visible change`, `no screen affected`,
+`unexpected change` or `could not verify`. Only `unexpected change` fails the job.
 
-- `changed`: a screen changed (or is new).
-- `no visible change`: every screen the PR reaches was compared and looks the same.
-- `no screen affected`: the PR touches no screen.
-- `unexpected change`: a screen the PR should not touch changed.
-- `could not verify`: something could not be checked. The job stays green.
-
-The full report is always kept as the `thennow-report-<job>` artifact, for 7 days.
+The full report is kept as the `thennow-report-<job>` artifact for 7 days.
 
 ## Good to know
 
-- Your app must work signed out: thennow never signs in.
-- GitHub's machine has little free disk. When there are less than 25 GB, thennow removes tools
-  a mobile build does not use (CodeQL, Haskell, Swift, .NET, PowerShell, Azure's). If a later
-  step of the same job needs one of them, run it in a job of its own.
-- At most 5 screens of one pull request are recorded. The others are named.
-- Pull requests from forks get a read-only token and no secrets: they are recorded without
-  Claude and without a comment, and the report is an artifact.
-- The videos are on a `thennow-media` branch of your repository, the last run of each pull
-  request.
-
-## Who can see the tokens
-
-A build runs the pull request's code. thennow starts it without its own GitHub token and
-without the way to Claude, but any code in the same job runs as the same user and can look
-for them. So:
-
-- With `on: pull_request`, as above, this is safe: a pull request from a fork gets no secrets,
-  and whoever can push a branch to your repository can already use them.
-- `on: pull_request_target` gives a stranger's pull request your secrets. thennow then refuses
-  to build. Build the two APKs in a job without secrets and pass them to a second job.
+- **Without the token** thennow still runs, with less: it reaches only the first screen
+  and screens it already knows the way to, and it never says "no UI change".
+- **Disk.** GitHub's machine has little free disk. When there are less than 25 GB, thennow
+  removes tools a mobile build does not use (CodeQL, Haskell, Swift, .NET, PowerShell,
+  Azure's). If a later step of the same job needs one of them, put it in its own job.
+- **The videos** live on a `thennow-media` branch of your repository: the last run of
+  each pull request.
+- **Monorepo.** With `subdir`, a change outside the app's folder is reported as "could not
+  check", because the app may use it. Limit the workflow with `paths:` if most pull
+  requests do not touch the app.

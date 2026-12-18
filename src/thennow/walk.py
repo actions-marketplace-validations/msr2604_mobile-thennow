@@ -44,6 +44,16 @@ def reach(graph: CodeGraph, surfaces: Surfaces, start: Decl, lines: Iterable[int
 
     if stops(start) and not past_dialogs:
         found.add(stops(start), (start,))
+        # screens built on this one change with it: a surface that names it on its own
+        # declaration line (`class Profile: BaseViewController`), and those built on that
+        bases = [start]
+        while bases:
+            for use in graph.users.get(bases.pop(), ()):
+                heir = use.user
+                if (use.line == heir.line and not heir.preview and stops(heir)
+                        and any(s not in found.hits for s in stops(heir))):
+                    found.add(stops(heir), (start, heir))
+                    bases.append(heir)
         return found
     changed = list(lines)
     if start in surfaces.sites and changed:

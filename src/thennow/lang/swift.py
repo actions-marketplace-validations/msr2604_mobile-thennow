@@ -53,6 +53,7 @@ def read(root: Path, graph: CodeGraph) -> None:
     declared |= {inner.name for found in nested.values()
                  for _, _, _, inners in found for inner, _, _ in inners}
     members: set[Decl] = set()
+    parts: set[Decl] = set()                 # extensions of the app's own types
     for t in texts:
         for head, start, end, inners in nested[t.rel]:
             owner, _, name = head.name.rpartition(".")
@@ -60,8 +61,11 @@ def read(root: Path, graph: CodeGraph) -> None:
                 for inner, first, last in _inside(t, head, end, _MEMBERS):
                     members.add(_decl(t, inner, first, last, name))
                 continue
-            graph.add(_decl(t, Head(head.index, head.keyword, name, head.mods, head.rest),
-                            start, end, owner))
+            decl = _decl(t, Head(head.index, head.keyword, name, head.mods, head.rest),
+                         start, end, owner)
+            graph.add(decl)
+            if head.keyword == "extension":
+                parts.add(decl)
             for inner, first, last in inners:
                 graph.add(_decl(t, inner, first, last, name))
     for member in members:
@@ -70,7 +74,12 @@ def read(root: Path, graph: CodeGraph) -> None:
     by_name: dict[str, list[Decl]] = {}
     for found_decls in graph.decls.values():
         for d in found_decls:
-            by_name.setdefault(d.name, []).append(d)
+            if d not in parts:
+                by_name.setdefault(d.name, []).append(d)
+    for part in parts:
+        for whole in by_name.get(part.name, ()):
+            if whole.type and whole.owner == part.owner:
+                graph.link(whole, whole.line, part)
     for t in texts:
         _link(t, graph, by_name, members)
 
