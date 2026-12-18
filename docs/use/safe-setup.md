@@ -52,7 +52,7 @@ jobs:
         with:
           name: apks
           path: apks
-      - uses: msr2604/mobile-thennow@main
+      - uses: msr2604/mobile-thennow@v1
         with:
           base-apk: apks/base.apk
           head-apk: apks/head.apk

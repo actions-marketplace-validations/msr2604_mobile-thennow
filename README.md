@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: msr2604/mobile-thennow@main
+      - uses: msr2604/mobile-thennow@v1
         with:
           claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
@@ -94,8 +94,8 @@ On GitHub Actions: Android. On a Mac: Android and iOS (simulator, no iPhone need
 
 The numbers, from real pull requests of open-source apps, are in [results](docs/results.md).
 
-> **Status: early.** It works end to end. There is no numbered release yet, so the
-> examples use `@main`.
+> **Status: version 1, and early.** It works end to end on the apps it was tried on.
+> Tell us where it is wrong: [open an issue](https://github.com/msr2604/mobile-thennow/issues).
 
 ## 📚 Docs
 

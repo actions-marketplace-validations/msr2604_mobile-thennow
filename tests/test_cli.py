@@ -230,3 +230,11 @@ def test_first_mistakes_get_plain_words(tmp_path: Path,
     assert "is not a git repository" in capsys.readouterr().err
     assert main(["screens", "--repo", str(repo), "--diff", "HEAD~1..HEAD"]) == 2
     assert "no Android or iOS app was found" in capsys.readouterr().err
+
+
+def test_the_version_is_the_same_everywhere() -> None:
+    """A release is tagged with the package's version; the files a reader sees agree."""
+    root = Path(__file__).parent.parent
+    version = cli.__version__
+    assert f"\nversion: {version}\n" in (root / "CITATION.cff").read_text()
+    assert f"\n## {version} (" in (root / "CHANGELOG.md").read_text()

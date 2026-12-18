@@ -66,9 +66,22 @@ checksums. After changing a dependency in `pyproject.toml`, or the Claude Code v
 - The GitHub Action: a pull request that touches `examples/` or `action.yml` runs it on
   the example app.
 
+## Releasing
+
+One time: on PyPI, add a trusted GitHub publisher for `mobile-thennow` (owner `msr2604`,
+repository `mobile-thennow`, workflow `release.yml`, environment `pypi`). In GitHub
+*Settings → Environments*, `pypi` has a required reviewer.
+
+Each release:
+
+1. Set `__version__` in `src/thennow/__init__.py`, and add the version to `CHANGELOG.md`
+   and `CITATION.cff`.
+2. Publish a GitHub release tagged like `v1.0.0`. The workflow tests and builds, then
+   waits for approval in the Actions tab before it publishes to PyPI.
+3. Move the `v1` tag to the release, so `uses: msr2604/mobile-thennow@v1` gets it.
+
 ## Not done yet
 
 - iOS on GitHub Actions
 - iOS strings and asset catalogs, and Flutter `.arb` files, traced to the screens that use them
 - Comments on pull requests from forks
-- A numbered release, and the package on PyPI

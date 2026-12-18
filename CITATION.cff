@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use thennow, please cite it as below."
+title: "thennow: before and after videos of the mobile screens a pull request changes"
+type: software
+authors:
+  - family-names: Raut
+    given-names: Mayuresh
+    orcid: "https://orcid.org/0009-0009-4209-4029"
+    website: "https://github.com/msr2604"
+version: 1.0.0
+date-released: 2026-12-18
+license: Apache-2.0
+repository-code: "https://github.com/msr2604/mobile-thennow"
+abstract: >-
+  thennow reads a pull request to a mobile app (Jetpack Compose, Android Views, SwiftUI,
+  UIKit, React Native, Flutter), finds the screens the change touches, builds the app
+  before and after, records each screen on an emulator or simulator, compares the
+  pictures, and posts one comment. It says "no visible change" only for screens it
+  compared, and lists what it could not check.
+keywords:
+  - mobile apps
+  - pull requests
+  - visual regression testing
+  - change impact analysis
+  - Android
+  - iOS
+  - Flutter
+  - React Native

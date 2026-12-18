@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0             # thennow compares the pull request with its base
-      - uses: msr2604/mobile-thennow@main
+      - uses: msr2604/mobile-thennow@v1
         with:
           claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
@@ -100,7 +100,7 @@ clean copy of the repository, so put the file there with `setup`:
 APK is the app as it was where the pull request's branch left the base branch.
 
 ```yaml
-      - uses: msr2604/mobile-thennow@main
+      - uses: msr2604/mobile-thennow@v1
         with:
           base-apk: base/app-debug.apk
           head-apk: head/app-debug.apk

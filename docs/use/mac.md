@@ -8,7 +8,7 @@ Android and iOS. (Linux works too, for Android.)
 You need Python 3.12 or newer (`python3 --version`; `brew install python@3.12` if older).
 
 ```bash
-pipx install git+https://github.com/msr2604/mobile-thennow
+pipx install mobile-thennow      # or: uv tool install mobile-thennow
 thennow setup
 ```
 
