@@ -28,9 +28,11 @@ from journey_core.errors import ConfigError, DeviceError
 from journey_walker.device.ios import IOSDevice
 from mobile_screen_graph import SetupError
 
+from thennow import slow
+
 NAME = "thennow"
-BOOT_SECONDS = 240
-DRIVER_AFTER_BOOT = 30.0     # seconds from boot until the driver's runner can start
+BOOT_SECONDS = round(slow.wait(240))
+DRIVER_AFTER_BOOT = slow.wait(30.0)    # seconds from boot until the driver's runner can start
 CLAIMS = Path.home() / ".journey" / "devices"
 _PHONE = re.compile(r"^iPhone \d+( Pro)?$")
 
@@ -174,11 +176,6 @@ class Simulator:
         simctl("openurl", self.udid, url, timeout=60)
 
     # ---- looking -------------------------------------------------------------------------
-    def screenshot(self) -> bytes:
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "shot.png"
-            simctl("io", self.udid, "screenshot", "--type=png", str(path), timeout=60)
-            return path.read_bytes()
 
     @property
     def phone(self) -> IOSDevice:

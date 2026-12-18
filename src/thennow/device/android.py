@@ -24,7 +24,9 @@ from journey_walker.device.android import AndroidDevice
 from journey_walker.device.android.adb import Adb
 from mobile_screen_graph import SetupError
 
-BOOT_SECONDS = 240
+from thennow import slow
+
+BOOT_SECONDS = round(slow.wait(240))
 _REMOTE_VIDEO = "/sdcard/thennow.mp4"
 _DEMO = "com.android.systemui.demo"
 # a Linux server has no graphics card: draw in software, as it would choose itself on most
@@ -231,9 +233,6 @@ class Emulator:
         with contextlib.suppress(DeviceError):        # not installed
             self._adb("uninstall", package, timeout=60)
 
-    def installed(self, package: str) -> bool:
-        return f"package:{package}" in self._shell(f"pm list packages {package}").split()
-
     def fresh(self, package: str) -> None:
         """Stop the app and wipe its data, so every journey starts from first launch."""
         self._shell(f"am force-stop {package}")
@@ -283,12 +282,6 @@ class Emulator:
             self._phone = AndroidDevice(Adb(self.serial, self.adb_exe), self.serial)
             self._phone.claim()
         return self._phone
-
-    def screenshot(self) -> bytes:
-        png = self._adb_bytes("exec-out", "screencap", "-p")
-        if not png.startswith(b"\x89PNG"):
-            raise DeviceError("the emulator returned no screenshot")
-        return png
 
     # ---- recording ------------------------------------------------------------------
     def start_recording(self) -> None:

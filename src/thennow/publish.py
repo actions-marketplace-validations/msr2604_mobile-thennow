@@ -8,13 +8,13 @@ later runs (R22). An upload counts only once git and GitHub both show it (R27).
 import html
 import re
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from mobile_screen_graph import SetupError
 
 from thennow import gitio
+from thennow.verdict import slug
 
 MARKER = "<!-- thennow -->"
 BRANCH = "thennow-media"
@@ -24,7 +24,7 @@ _ORDER = {"unexpected change": -1, "changed": 0, "new on head": 1, "not compared
 
 
 def gh() -> str:
-    exe = shutil.which("gh") or str(Path.home() / ".local" / "bin" / "gh")
+    exe = gitio.gh()
     if not Path(exe).exists():
         raise SetupError("the GitHub CLI (gh) was not found")
     return exe
@@ -68,7 +68,7 @@ def upload(run: dict[str, Any], folder: Path, repo: str, work: Path) -> dict[str
             src = journey["files"].get(key)
             if not src or not Path(src).exists():
                 continue
-            rel = f"{where}/{run['id']}/{_slug(journey['name'])}/{Path(src).name}"
+            rel = f"{where}/{run['id']}/{slug(journey['name'])}/{Path(src).name}"
             dest = work / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
@@ -330,8 +330,6 @@ def _class_words(value: str) -> str:
             "changed", "none": "no visual impact expected"}.get(value, value)
 
 
-def _slug(name: str) -> str:
-    return "".join(c if c.isalnum() else "-" for c in name).strip("-").lower() or "journey"
 
 
 # ---- local page ------------------------------------------------------------------------------
@@ -384,6 +382,3 @@ def _rel(path: str, folder: Path) -> str:
     return Path(path).relative_to(folder).as_posix()
 
 
-def open_page(path: Path) -> None:
-    if shutil.which("open"):
-        subprocess.run(["open", str(path)], check=False)

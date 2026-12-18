@@ -61,7 +61,7 @@ def scheme(where: Path) -> str:
     if len(apps) == 1:
         return apps[0]
     raise SetupError(f"could not tell the app's scheme among: {', '.join(names) or 'none'}. "
-                     "Name it in thennow.yml as `scheme:`")
+                     "Name it with --scheme")
 
 
 def build(root: Path, derived: Path, log: Path, name: str = "",
@@ -114,9 +114,4 @@ def app_in(products: Path, name: str, seconds: float) -> App:
     return App(named[0][0], named[0][1], name, round(seconds, 1))
 
 
-def url_schemes(app: Path) -> list[str]:
-    """The URL schemes the app answers (its deep links start with these)."""
-    with (app / "Info.plist").open("rb") as f:
-        data = plistlib.load(f)
-    return [s for entry in data.get("CFBundleURLTypes", [])
-            for s in entry.get("CFBundleURLSchemes", [])]
+

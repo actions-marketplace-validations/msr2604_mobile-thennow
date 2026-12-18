@@ -53,6 +53,7 @@ from thennow.verdict import (
     Run,
     Shots,
     outcome,
+    slug,
 )
 from thennow.workspace import STALE_RUNS, Workspace
 
@@ -83,7 +84,8 @@ class Recorder:
                  llm: LLM | None = None, avd: str = "", setup: str = "",
                  noise: bool = True, controls: int = CONTROLS,
                  build_args: Sequence[str] = (),
-                 apks: tuple[Path, Path] | None = None, reader: LLM | None = None) -> None:
+                 apks: tuple[Path, Path] | None = None, reader: LLM | None = None,
+                 choice: apps.Choice = apps.GUESS) -> None:
         self.home = home
         self.apks = apks                      # built elsewhere (CI): base, head; no builds
         self.ws = Workspace(home, repo)
@@ -95,9 +97,11 @@ class Recorder:
         self.noise = noise                    # record base twice to find what moves alone
         self.controls = controls              # screens the PR should not touch, to replay
         self.build_args = list(build_args)    # more arguments for the build tool
-        # a build made with other arguments is another build: cache it apart
-        digest = hashlib.sha256("\0".join(self.build_args).encode()).hexdigest()
-        self.build_tag = f"-{digest[:8]}" if self.build_args else ""
+        self.choice = choice                  # module, variant or scheme the user named
+        # a build made with other arguments, or of another variant, is another build
+        named = "\0".join(self.build_args) + ("\0\0" + choice.tag() if choice.tag() else "")
+        digest = hashlib.sha256(named.encode()).hexdigest()
+        self.build_tag = f"-{digest[:8]}" if named else ""
         self.budget = [MAX_CALLS]             # model calls left in this run
         self.calls = 0                        # and those made
         self.lost = 0                         # things the device failed on, in a row
@@ -198,7 +202,7 @@ class Recorder:
             runner = Runner(device.phone, opener=lambda url: device.open_url(url, run.app))
             boot = self._boot(device, runner, run.app)
             taken = self._take(device, runner, run.app, [],
-                               folder / _slug(journey.name) / "after-raw.mp4", boot)
+                               folder / slug(journey.name) / "after-raw.mp4", boot)
             if taken is None:
                 run.notes.append(f"the app could not be recorded: {self.trouble}")
             else:
@@ -302,7 +306,8 @@ class Recorder:
 
     # ---- builds ------------------------------------------------------------------------
     def _kind(self, report: Report) -> apps.Kind:
-        return apps.kind(report.platform, report.framework, self.avd, self.ws.work / "derived")
+        return apps.kind(report.platform, report.framework, self.avd, self.ws.work / "derived",
+                         self.choice)
 
     def _build(self, run: Run, kind: apps.Kind, subdir: str, folder: Path,
                sides: tuple[str, ...] = ("base", "head")) -> list[Path]:
@@ -460,7 +465,7 @@ class Recorder:
             journey.steps = [s.to_dict() for s in found.steps]
             journey.how = journey.how or found.how
             take = self._take(device, runner, run.app, found.steps,
-                              folder / _slug(journey.name) / "before-raw.mp4", boot)
+                              folder / slug(journey.name) / "before-raw.mp4", boot)
             if take is None:
                 verdict.device_failed(journey, self.trouble)
                 continue
@@ -493,7 +498,7 @@ class Recorder:
                 continue
             steps = [Step.from_dict(s) for s in journey.steps]
             take = self._take(device, runner, run.app, steps,
-                              folder / _slug(journey.name) / "after-raw.mp4", boot)
+                              folder / slug(journey.name) / "after-raw.mp4", boot)
             if take is None:
                 verdict.device_failed(journey, self.trouble)
                 continue
@@ -529,7 +534,7 @@ class Recorder:
                 continue
             steps = [Step.from_dict(s) for s in journey.steps]
             take = self._take(device, runner, run.app, steps,
-                              folder / _slug(journey.name) / "before-raw.mp4",
+                              folder / slug(journey.name) / "before-raw.mp4",
                               boot) if base_is_on else None
             if take is None:
                 verdict.device_failed(journey, self.trouble)
@@ -547,7 +552,7 @@ class Recorder:
                 if journey.name in after:
                     steps = [Step.from_dict(s) for s in journey.steps]
                     take = self._take(device, runner, run.app, steps,
-                                      folder / _slug(journey.name) / "base2-raw.mp4",
+                                      folder / slug(journey.name) / "base2-raw.mp4",
                                       boot, record=False)
                     if take is not None:
                         noise[journey.name] = take.shots
@@ -557,7 +562,7 @@ class Recorder:
         for journey in todo:
             if journey.name in after:
                 verdict.compare(journey, shots.get(journey.name, []), after[journey.name],
-                                top, pairs.get(journey.name), folder / _slug(journey.name),
+                                top, pairs.get(journey.name), folder / slug(journey.name),
                                 own_only=journey.kind == CONTROL)
                 if self.noise and journey.name not in noise:
                     verdict.unconfirmed(journey, self.trouble)
@@ -575,7 +580,7 @@ class Recorder:
                 pairs[name] = [*pairs.get(name, []), (shots[name], base3)]
                 verdict.clear(journey)
                 verdict.compare(journey, shots[name], after[name], top, pairs[name],
-                                folder / _slug(name), own_only=journey.kind == CONTROL,
+                                folder / slug(name), own_only=journey.kind == CONTROL,
                                 head_noise=[(after[name], head2)])
         verdict.raise_alarms(todo)
 
@@ -592,7 +597,7 @@ class Recorder:
             for journey in journeys:
                 steps = [Step.from_dict(s) for s in journey.steps]
                 take = self._take(device, runner, run.app, steps,
-                                  folder / _slug(journey.name) / f"{tag}-raw.mp4",
+                                  folder / slug(journey.name) / f"{tag}-raw.mp4",
                                   boot, record=False)
                 if take is not None:
                     got[journey.name].append([] if take.failed else take.shots)
@@ -668,7 +673,7 @@ class Recorder:
         if found.steps is not None:
             found.steps = [*lead, *found.steps]
         if folder is not None:
-            log = folder / _slug(journey.name) / f"explore-{side or 'run'}.json"
+            log = folder / slug(journey.name) / f"explore-{side or 'run'}.json"
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(json.dumps({"screen": journey.name, "started_on": goal.start,
                                        "openers": journey.openers, "moves_allowed": moves,
@@ -753,7 +758,7 @@ class Recorder:
     @staticmethod
     def _stitch(journey: Journey, folder: Path) -> list[str]:
         """Make the videos of one journey. What could not be made is returned in words."""
-        here = folder / _slug(journey.name)
+        here = folder / slug(journey.name)
         lost = []
         for side in ("before", "after"):
             raw = journey.files.pop(f"{side}_raw", None)
@@ -826,8 +831,6 @@ def _why(pick: Pick) -> str:
     return f"uses {via}, which changed ({pick.hops} step{'s' if pick.hops != 1 else ''} away)"
 
 
-def _slug(name: str) -> str:
-    return "".join(c if c.isalnum() else "-" for c in name).strip("-").lower() or "journey"
 
 
 def remove_media(folder: Path) -> None:

@@ -10,9 +10,10 @@ from journey_core.screen import Element, Observation
 from mobile_screen_graph import SetupError
 
 from thennow import apps, run
+from thennow import slow as waits
 from thennow.build import flutter, gradle, rn, xcode
 from thennow.device import ios
-from thennow.reach import Runner
+from thennow.reach import Runner, loading
 from thennow.run import Recorder, Run
 from thennow.workspace import Workspace
 
@@ -252,3 +253,75 @@ def test_a_driver_that_does_not_start_says_why(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(SetupError, match="iOS driver did not start: Xcode is missing"):
         _ = simulator(monkeypatch, claim).phone
+
+
+def test_a_named_module_variant_or_scheme_is_built_instead_of_a_guess(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    got: list[tuple[object, ...]] = []
+
+    class Apk:
+        path, package, variant, seconds = tmp_path / "a.apk", "io.app", "x", 1.0
+
+    def guess(*_a: object) -> str:
+        raise AssertionError("guessed although named")
+
+    monkeypatch.setattr(gradle, "app_module", guess)
+    monkeypatch.setattr(gradle, "variant", guess)
+    monkeypatch.setattr(gradle, "build", lambda _r, module, name, *_a: got.append(
+        ("gradle", module, name)) or Apk())
+    monkeypatch.setattr(flutter, "build", lambda *a: got.append(("flutter", a[4])) or Apk())
+    app = xcode.App(tmp_path / "A.app", "io.app", "S", 1.0)
+    monkeypatch.setattr(xcode, "build", lambda *a: got.append(("xcode", a[3])) or app)
+    monkeypatch.setattr(flutter, "build_ios", lambda *a: got.append(("ios", a[3])) or app)
+    choice = apps.Choice(":phone", "prodDebug", "Prod")
+    for platform, framework in (("android", "native"), ("android", "flutter"),
+                                ("ios", "swiftui"), ("ios", "flutter")):
+        apps.kind(platform, framework, "", tmp_path, choice).build(tmp_path, tmp_path / "l",
+                                                                   [])
+    assert got == [("gradle", ":phone", "prodDebug"), ("flutter", "prodDebug"),
+                   ("xcode", "Prod"), ("ios", "Prod")]
+
+
+def test_another_variant_is_kept_apart_from_the_guessed_one(tmp_path: Path) -> None:
+    plain = Recorder(tmp_path / "h", tmp_path)
+    named = Recorder(tmp_path / "h", tmp_path, choice=apps.Choice(variant="prodDebug"))
+    assert plain.build_tag == ""
+    assert named.build_tag
+    assert named.build_tag != Recorder(tmp_path / "h", tmp_path,
+                                       choice=apps.Choice(scheme="prodDebug")).build_tag
+
+
+@pytest.mark.parametrize(("cls", "text", "busy"), [
+    ("android.widget.ProgressBar", "", True),
+    ("UIActivityIndicatorView", "", True),            # iOS, no words at all
+    ("ActivityIndicator", "", True),                  # React Native
+    ("LinearProgressIndicator", "", True),            # Flutter, Compose
+    ("ShimmerFrameLayout", "", True),
+    ("TextView", "読み込み中", False),                 # words in another language alone
+    ("TextView", "Loading…", True),
+    ("TextView", "Settings", False),
+])
+def test_a_busy_indicator_is_known_by_what_it_is(cls: str, text: str, busy: bool) -> None:
+    shown = Observation(b"", (Element(0, cls, text=text, bounds=(0, 0, 9, 9)),), "io.app",
+                        (9, 9))
+    assert loading(shown) is busy
+
+
+@pytest.mark.parametrize(("value", "factor"), [("2", 2.0), ("", 1.0), ("0.5", 1.0),
+                                                ("fast", 1.0)])
+def test_waits_stretch_for_a_slower_machine(monkeypatch: pytest.MonkeyPatch, value: str,
+                                            factor: float) -> None:
+    monkeypatch.setenv("THENNOW_SLOW", value)
+    assert waits._factor() == factor
+
+
+def test_an_expo_app_is_told_how_to_make_its_native_folders(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text('{"dependencies": {"expo": "^52.0.0"}}')
+    with pytest.raises(SetupError, match="npx expo prebuild --platform android"):
+        rn.android_root(tmp_path)
+    with pytest.raises(SetupError, match="npx expo prebuild --platform ios"):
+        rn.ios_root(tmp_path)
+    (tmp_path / "package.json").write_text('{"dependencies": {"react-native": "0.76"}}')
+    with pytest.raises(SetupError) as plain:
+        rn.android_root(tmp_path)
+    assert "expo" not in str(plain.value)

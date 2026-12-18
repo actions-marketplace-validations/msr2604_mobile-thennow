@@ -20,15 +20,15 @@ from journey_core.llm import LLM, Request, ask_with_retry
 from journey_core.screen import Element, Observation
 from mobile_screen_graph import SetupError
 
-from thennow import media
+from thennow import media, slow
 
-WAIT_SECONDS = 10.0             # for an element to appear (R18: wait, never sleep)
-SETTLE_SECONDS = 6.0            # for the screen to stop changing
+WAIT_SECONDS = slow.wait(10.0)  # for an element to appear (R18: wait, never sleep)
+SETTLE_SECONDS = slow.wait(6.0)  # for the screen to stop changing
 STILL_SECONDS = 1.0             # unchanged this long counts as settled (late cards load)
 OPEN_ASK_SECONDS = 3.0          # for iOS to ask "Open in …?" after a link
 MAX_STEPS = 10                  # explorer moves for one screen, at most
 MIN_STEPS = 4                   # ... and at least, while the run's budget lasts
-LOADING_SECONDS = 20.0          # a "wait" move gives a loading screen this long to change
+LOADING_SECONDS = slow.wait(20.0)  # a "wait" move gives a loading screen this long to change
 MAX_WAITS = 2                   # "wait" moves in one search; they do not use up moves
 MAX_CALLS = 40                  # model calls for one run: the hard token cap (section 11)
 LABEL_CHARS = 80                # a saved label keeps this much of a long one
@@ -250,6 +250,10 @@ class Runner:
 
 
 _LOADING = re.compile(r"loading|progress|spinner|please wait", re.IGNORECASE)
+# busy indicators by what they are, in any language: Android's ProgressBar and Compose's
+# progress indicators, iOS's UIActivityIndicatorView and ProgressView, React Native's
+# ActivityIndicator, Flutter's progress indicators, shimmer and skeleton placeholders
+_BUSY = re.compile(r"Progress|ActivityIndicator|Spinner|Shimmer|Skeleton", re.IGNORECASE)
 
 
 def still(a: bytes, b: bytes) -> bool:
@@ -271,8 +275,8 @@ def _names(obs: Observation) -> list[str]:
 
 def loading(obs: Observation) -> bool:
     """Is something on screen a busy indicator?"""
-    return any(e.area > 0 and (e.kind in ("ProgressBar", "CircularProgressIndicator")
-                               or _LOADING.search(e.short_id) or _LOADING.search(e.label))
+    return any(e.area > 0 and (_BUSY.search(e.kind) or _LOADING.search(e.short_id)
+                               or _LOADING.search(e.label))
                for e in obs.elements)
 
 

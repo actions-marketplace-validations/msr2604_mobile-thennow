@@ -171,11 +171,13 @@ def ios_command(root: Path, flutter: str, chosen: str) -> list[str]:
     return cmd
 
 
-def build(root: Path, sdk: Path, log: Path, extra: Sequence[str] = ()) -> Apk:
+def build(root: Path, sdk: Path, log: Path, extra: Sequence[str] = (),
+          chosen: str | None = None) -> Apk:
     """Fetch the packages and build the profile APK of the app at `root`. `extra`: more
-    arguments for `flutter build`, such as a --dart-define."""
+    arguments for `flutter build`, such as a --dart-define. `chosen`: the flavor, when the
+    user named one."""
     flutter = tool(*pinned(root))
-    chosen = flavor(root)
+    chosen = flavor(root) if chosen is None else chosen
     seconds = _run_clean(root, flutter, [[flutter, "pub", "get"],
                                          [*command(root, flutter, chosen), *extra]],
                          environment(flutter, sdk), log)
@@ -183,12 +185,13 @@ def build(root: Path, sdk: Path, log: Path, extra: Sequence[str] = ()) -> Apk:
     return gradle.apk_in(root / "build" / "app" / "outputs" / "apk", name, seconds)
 
 
-def build_ios(root: Path, log: Path, extra: Sequence[str] = ()) -> xcode.App:
+def build_ios(root: Path, log: Path, extra: Sequence[str] = (),
+              chosen: str | None = None) -> xcode.App:
     """Fetch the packages and build the debug app of the app at `root` for the simulator."""
     if not (root / "ios").is_dir():
         raise SetupError("this Flutter app has no ios folder")
     flutter = tool(*pinned(root))
-    chosen = ios_flavor(root)
+    chosen = ios_flavor(root) if chosen is None else chosen
     seconds = _run_clean(root, flutter, [[flutter, "pub", "get"],
                                          [*ios_command(root, flutter, chosen), *extra]],
                          environment(flutter), log)

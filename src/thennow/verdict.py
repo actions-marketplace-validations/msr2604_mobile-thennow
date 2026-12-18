@@ -265,3 +265,8 @@ def outcome(run: Run) -> str:
     if run.skipped or unchecked(run):
         return UNVERIFIED
     return SAME if picks else NO_SCREEN
+
+
+def slug(name: str) -> str:
+    """A screen's folder name in a run: what the recorder writes and the post reads."""
+    return "".join(c if c.isalnum() else "-" for c in name).strip("-").lower() or "journey"

@@ -86,9 +86,6 @@ class Workspace:
         gitio.run("git", "clean", "-fdq", cwd=self.src)
         return self.src
 
-    def remove_copy(self) -> None:
-        shutil.rmtree(self.work, ignore_errors=True)
-
     # ---- built apps -----------------------------------------------------------------
     def cached(self, commit: str, variant: str, ext: str = ".apk"
                ) -> tuple[Path, dict[str, Any]] | None:

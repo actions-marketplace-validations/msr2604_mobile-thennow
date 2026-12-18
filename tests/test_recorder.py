@@ -467,7 +467,7 @@ def test_ios_builds_find_the_app_scheme_and_bundle(tmp_path: Path) -> None:
              "CFBundleURLTypes": [{"CFBundleURLSchemes": ["wiki"]}]}))
     built = xcode._app(tmp_path, "Wiki", 1.0)
     assert (built.bundle_id, built.path.name) == ("org.Wiki", "Wiki.app")
-    assert xcode.url_schemes(built.path) == ["wiki"]
+
 
 
 def test_settle_waits_past_the_launch_screen_of_a_slow_app() -> None:
