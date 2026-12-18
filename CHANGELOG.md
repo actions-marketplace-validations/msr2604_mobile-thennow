@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 (2026-12-18)
+
+No change to how thennow works.
+
+- The README's pictures and links now work on the PyPI page too.
+- NOTICE says that the GitHub Action downloads Claude Code, which has its own terms.
+- Python 3.15 is listed as supported.
+
 ## 1.0.0 (2026-12-18)
 
 The first release.

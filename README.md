@@ -6,14 +6,14 @@ thennow finds the screens a pull request touches, records each one before and af
 emulator, and posts the result as one comment on the pull request.
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="420" alt="A small café app, before and after a pull request: on the order screen the Place order button turned green and got bigger">
+  <img src="https://raw.githubusercontent.com/msr2604/mobile-thennow/main/docs/images/demo.gif" width="420" alt="A small café app, before and after a pull request: on the order screen the Place order button turned green and got bigger">
 </p>
 
 <p align="center">
-  <img src="docs/images/pr-comment.png" width="520" alt="thennow's comment on the pull request: 1 screen changed, with a before and an after picture">
+  <img src="https://raw.githubusercontent.com/msr2604/mobile-thennow/main/docs/images/pr-comment.png" width="520" alt="thennow's comment on the pull request: 1 screen changed, with a before and an after picture">
 </p>
 
-<p align="center"><sub>A real run on the <a href="examples/hello">example app</a> in this repository.
+<p align="center"><sub>A real run on the <a href="https://github.com/msr2604/mobile-thennow/tree/main/examples/hello">example app</a> in this repository.
 The change made the "Place order" button green and bigger. thennow found the order screen,
 tapped its way there on both versions, and wrote this comment.</sub></p>
 
@@ -49,23 +49,17 @@ pbpaste | tr -d '[:space:]' | gh secret set CLAUDE_CODE_OAUTH_TOKEN
 
 **3.** Open a pull request. The comment arrives in about 10 to 20 minutes.
 
-More options, and what each result means: [thennow on GitHub Actions](docs/use/github-actions.md).
-No CI, or an iOS app? [Run it on your Mac](docs/use/mac.md).
+More options, and what each result means: [thennow on GitHub Actions](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/github-actions.md).
+No CI, or an iOS app? [Run it on your Mac](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/mac.md).
 
 ## 🧭 How it works
 
-```mermaid
-flowchart LR
-    A["📝 Pull request"] --> B["🔎 Find the<br>screens it touches"]
-    B --> C["🔨 Build the app<br>before and after"]
-    C --> D["📱 Record each screen<br>on both builds"]
-    D --> E["🖼️ Compare<br>the pictures"]
-    E --> F["💬 One comment<br>on the pull request"]
-```
+📝 Pull request → 🔎 find the screens it touches → 🔨 build the app before and after →
+📱 record each screen on both builds → 🖼️ compare the pictures → 💬 one comment
 
 thennow reads the code change to find the screens, and Claude reads it too. It then starts
 its own hidden emulator, taps its way to each screen, and compares what it sees.
-[How it works, step by step](docs/how-it-works.md).
+[How it works, step by step](https://github.com/msr2604/mobile-thennow/blob/main/docs/how-it-works.md).
 
 ## 📱 Works with
 
@@ -92,7 +86,7 @@ On GitHub Actions: Android. On a Mac: Android and iOS (simulator, no iPhone need
 
 ## 📊 How well does it work?
 
-The numbers, from real pull requests of open-source apps, are in [results](docs/results.md).
+The numbers, from real pull requests of open-source apps, are in [results](https://github.com/msr2604/mobile-thennow/blob/main/docs/results.md).
 
 > **Status: version 1, and early.** It works end to end on the apps it was tried on.
 > Tell us where it is wrong: [open an issue](https://github.com/msr2604/mobile-thennow/issues).
@@ -101,12 +95,12 @@ The numbers, from real pull requests of open-source apps, are in [results](docs/
 
 | I want to... | Read |
 |---|---|
-| set it up on GitHub | [GitHub Actions](docs/use/github-actions.md) |
-| run it on my Mac | [Mac](docs/use/mac.md) · [iOS](docs/use/ios.md) |
-| let a coding agent check its own work | [Agents](docs/use/agents.md) |
-| fix something that went wrong | [Troubleshooting](docs/use/troubleshooting.md) |
-| understand or change the code | [How it works](docs/how-it-works.md) · [Contributing](CONTRIBUTING.md) |
+| set it up on GitHub | [GitHub Actions](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/github-actions.md) |
+| run it on my Mac | [Mac](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/mac.md) · [iOS](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/ios.md) |
+| let a coding agent check its own work | [Agents](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/agents.md) |
+| fix something that went wrong | [Troubleshooting](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/troubleshooting.md) |
+| understand or change the code | [How it works](https://github.com/msr2604/mobile-thennow/blob/main/docs/how-it-works.md) · [Contributing](https://github.com/msr2604/mobile-thennow/blob/main/CONTRIBUTING.md) |
 
 ## Licence
 
-[Apache License 2.0](LICENSE). Copies must keep the [NOTICE](NOTICE) file.
+[Apache License 2.0](https://github.com/msr2604/mobile-thennow/blob/main/LICENSE). Copies must keep the [NOTICE](https://github.com/msr2604/mobile-thennow/blob/main/NOTICE) file.
