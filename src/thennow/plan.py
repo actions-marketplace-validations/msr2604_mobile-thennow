@@ -175,6 +175,22 @@ def merge(report: Report, reading: Reading, cap: int) -> None:
         report.pr_class = PrClass.SHARED
 
 
+def outside_links(root: Path) -> list[str]:
+    """Links in the checkout's files that point out of it. Claude may read only the
+    checkout, and a link would carry it (and the prompt) to a file of this machine."""
+    out = []
+    listed = gitio.run("git", "ls-files", "-s", "-z", cwd=root)
+    for entry in listed.split("\0"):
+        mode, _, rest = entry.partition(" ")
+        name = rest.partition("\t")[2]
+        if mode != "120000" or not name:
+            continue
+        target = (root / name).resolve()
+        if not target.is_relative_to(root.resolve()):
+            out.append(name)
+    return out
+
+
 def missing(report: Report, why: str) -> None:
     """There is no second reading. The finder's picks stand; "no screen" does not."""
     said = f"Claude did not read this change ({why})"

@@ -384,6 +384,7 @@ def test_a_post_that_fails_leaves_the_recording(tmp_path: Path, capsys: Any,
     monkeypatch.setattr(finder, "HOME", tmp_path / "home")
     monkeypatch.setattr(cli, "_commits", lambda *_a: ("a", "b", ""))
     monkeypatch.setattr(cli, "_target", lambda *_a: ("me/app", 7))
+    monkeypatch.setattr(cli.gitio, "from_fork", lambda *_a: False)
     monkeypatch.setattr(Recorder, "record", lambda *_a, **_k: (run, tmp_path))
 
     def refuse(*_a: object) -> None:

@@ -331,3 +331,32 @@ def test_calls_that_had_no_model_to_go_to_are_not_counted(tmp_path: Path) -> Non
     assert found.steps is None
     assert rec.calls == 0
     assert rec.budget[0] == 0                              # and no other screen is tried
+
+
+def _linked_repo(tmp_path: Path, target: str) -> Path:
+    root = tmp_path / "src"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "Home.kt").write_text("class Home\n")
+    (root / "inside").symlink_to("app/Home.kt")
+    (root / "app" / "notes").symlink_to(target)
+    for cmd in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", *cmd], cwd=root, check=True)
+    return root
+
+
+def test_links_out_of_the_checkout_are_found(tmp_path: Path) -> None:
+    assert plan.outside_links(_linked_repo(tmp_path, "../../../../etc/hosts")) == ["app/notes"]
+    assert plan.outside_links(_linked_repo(tmp_path / "b", "Home.kt")) == []
+
+
+def test_claude_is_not_given_a_checkout_that_links_out(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    llm = FakeLLM(lambda _r: answer(SAVED))
+    root = _linked_repo(tmp_path, str(Path.home()))
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None, reader=llm)
+    monkeypatch.setattr(rec.ws, "checkout", lambda _c: root)
+    rep = report(cls=PrClass.NONE)
+    rep.skipped = [{"file": "a.json", "why": "not part of the app's screens"}]
+    rec._second_reading(rep, "")
+    assert llm.requests == []
+    assert "app/notes links to a file outside" in rep.unjudged[0]    # never "no change"

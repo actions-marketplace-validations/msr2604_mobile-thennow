@@ -214,6 +214,11 @@ class Recorder:
         if not finder.worth_reading(report):
             return
         root = self.ws.checkout(report.head)
+        links = plan.outside_links(root)
+        if links:
+            self.log(f"Claude is not given the change: {links[0]} links out of the repository")
+            plan.missing(report, f"{links[0]} links to a file outside the repository")
+            return
         self.budget[0] -= 1
         try:
             reading = plan.read(self._reader or plan.CodeLLM(MODEL, root), report, self.ws.repo,
