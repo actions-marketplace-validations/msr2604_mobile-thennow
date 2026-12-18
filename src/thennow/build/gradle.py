@@ -8,12 +8,16 @@ needs no sign-in (R13); `thennow.yml` can name another.
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from mobile_screen_graph import SetupError
+
+from thennow.build.env import environment
 
 _APP_PLUGIN = re.compile(r"(?:com\.android\.application|[\w.]*android[.-]application)\b"
                          r"(?![.-](?:compose|flavors|jacoco|firebase))")
@@ -96,31 +100,62 @@ def flavors(script: str) -> tuple[list[str], str]:
     return names, default
 
 
+_MAC_JAVA = "/usr/libexec/java_home"
+
+
 def java_home() -> str:
+    """The JDK to build with: the one the user names, else one that is installed."""
     if os.environ.get("JAVA_HOME"):
         return os.environ["JAVA_HOME"]
-    for version in ("17", "21", "17+"):
-        done = subprocess.run(["/usr/libexec/java_home", "-v", version], capture_output=True,
-                              text=True, check=False)
-        if done.returncode == 0 and done.stdout.strip():
-            return done.stdout.strip()
+    if Path(_MAC_JAVA).exists():
+        for version in ("17", "21", "17+"):
+            done = subprocess.run([_MAC_JAVA, "-v", version], capture_output=True, text=True,
+                                  check=False)
+            if done.returncode == 0 and done.stdout.strip():
+                return done.stdout.strip()
+    else:
+        java = shutil.which("java")           # Linux: the JDK the `java` on PATH is in
+        home = Path(java).resolve().parent.parent if java else None
+        if home is not None and (home / "bin" / "javac").exists():
+            return str(home)
     raise SetupError("no JDK 17 or newer was found: install one, or set JAVA_HOME")
 
 
-def build(root: Path, module: str, name: str, sdk: Path, log: Path) -> Apk:
-    """Run `gradlew <module>:assemble<Variant>` in `root` and return the APK."""
+def package_of(apk: Path, sdk: Path) -> str:
+    """The application id inside a built APK, read with the SDK's aapt2 (newest first)."""
+    tools = sorted(sdk.glob("build-tools/*/aapt2"), key=lambda p: _version(p.parent.name),
+                   reverse=True)
+    if not tools:
+        raise SetupError("aapt2 was not found in the Android SDK's build-tools: "
+                         "sdkmanager 'build-tools;35.0.0'")
+    out = subprocess.run([str(tools[0]), "dump", "badging", str(apk)], capture_output=True,
+                         text=True, check=False)
+    found = re.search(r"package: name='([^']+)'", out.stdout)
+    if out.returncode != 0 or found is None:
+        raise SetupError(f"{apk} is not an APK aapt2 can read: {out.stderr.strip()[:200]}")
+    return found.group(1)
+
+
+def _version(name: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", name)) or (0,)
+
+
+def build(root: Path, module: str, name: str, sdk: Path, log: Path,
+          extra: Sequence[str] = ()) -> Apk:
+    """Run `gradlew <module>:assemble<Variant>` in `root` and return the APK. `extra`: more
+    arguments for Gradle, such as -Pname=value."""
     gradlew = root / "gradlew"
     if not gradlew.exists():
         raise SetupError("the project has no Gradle wrapper (gradlew)")
     task = f"{module}:assemble{name[:1].upper()}{name[1:]}"
-    env = {**os.environ, "ANDROID_HOME": str(sdk), "JAVA_HOME": java_home()}
+    env = {**environment(), "ANDROID_HOME": str(sdk), "JAVA_HOME": java_home()}
     started = time.monotonic()
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as out:
         try:
-            done = subprocess.run([str(gradlew), "--console=plain", task], cwd=root, env=env,
-                                  stdout=out, stderr=subprocess.STDOUT, timeout=BUILD_TIMEOUT,
-                                  check=False)
+            done = subprocess.run([str(gradlew), "--console=plain", task, *extra], cwd=root,
+                                  env=env, stdout=out, stderr=subprocess.STDOUT,
+                                  timeout=BUILD_TIMEOUT, check=False)
         except subprocess.TimeoutExpired:
             raise SetupError(f"{task} took longer than {BUILD_TIMEOUT // 60} min") from None
     if done.returncode:

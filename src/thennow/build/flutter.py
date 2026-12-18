@@ -28,11 +28,13 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from mobile_screen_graph import SetupError
 
 from thennow.build import gradle, xcode
+from thennow.build.env import environment as environment_of_builds
 from thennow.build.gradle import Apk
 
 BUILD_TIMEOUT = 45 * 60
@@ -146,8 +148,8 @@ def environment(flutter: str, sdk: Path | None = None) -> dict[str, str]:
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(json.dumps({"jdk-dir": jdk, "cli-animations": False}, indent=2))
     path = f"{Path(flutter).parent}{os.pathsep}{os.environ.get('PATH', '')}"
-    env = {**os.environ, "JAVA_HOME": jdk, "CI": "true", "XDG_CONFIG_HOME": str(CONFIG),
-           "PATH": path}
+    env = {**environment_of_builds(), "JAVA_HOME": jdk, "CI": "true",
+           "XDG_CONFIG_HOME": str(CONFIG), "PATH": path}
     if sdk is not None:
         env["ANDROID_HOME"] = str(sdk)
     return env
@@ -169,25 +171,26 @@ def ios_command(root: Path, flutter: str, chosen: str) -> list[str]:
     return cmd
 
 
-def build(root: Path, sdk: Path, log: Path) -> Apk:
-    """Fetch the packages and build the profile APK of the app at `root`."""
+def build(root: Path, sdk: Path, log: Path, extra: Sequence[str] = ()) -> Apk:
+    """Fetch the packages and build the profile APK of the app at `root`. `extra`: more
+    arguments for `flutter build`, such as a --dart-define."""
     flutter = tool(*pinned(root))
     chosen = flavor(root)
     seconds = _run_clean(root, flutter, [[flutter, "pub", "get"],
-                                         command(root, flutter, chosen)],
+                                         [*command(root, flutter, chosen), *extra]],
                          environment(flutter, sdk), log)
     name = f"{chosen}Profile" if chosen else "profile"
     return gradle.apk_in(root / "build" / "app" / "outputs" / "apk", name, seconds)
 
 
-def build_ios(root: Path, log: Path) -> xcode.App:
+def build_ios(root: Path, log: Path, extra: Sequence[str] = ()) -> xcode.App:
     """Fetch the packages and build the debug app of the app at `root` for the simulator."""
     if not (root / "ios").is_dir():
         raise SetupError("this Flutter app has no ios folder")
     flutter = tool(*pinned(root))
     chosen = ios_flavor(root)
     seconds = _run_clean(root, flutter, [[flutter, "pub", "get"],
-                                         ios_command(root, flutter, chosen)],
+                                         [*ios_command(root, flutter, chosen), *extra]],
                          environment(flutter), log)
     return xcode.app_in(root / "build" / "ios" / "iphonesimulator", "Runner", seconds)
 

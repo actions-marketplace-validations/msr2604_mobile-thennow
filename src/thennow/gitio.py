@@ -2,12 +2,14 @@
 commit, and the two commits of a pull request. Nothing here changes the user's checkout:
 a commit's files are written to a folder of thennow's own."""
 
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -154,3 +156,62 @@ def _need(repo: Path, commit: str, number: int, parent: bool = False) -> None:
             return
     raise SetupError(f"commit {commit[:10]} of pull request {number} is not in this clone "
                      "and could not be fetched from origin")
+
+
+# ---- the work in a checkout, for `thennow verify` --------------------------------------
+SNAPSHOT_REF = "refs/thennow/verify"
+_NOBODY = {"GIT_AUTHOR_NAME": "thennow", "GIT_AUTHOR_EMAIL": "thennow@localhost",
+           "GIT_COMMITTER_NAME": "thennow", "GIT_COMMITTER_EMAIL": "thennow@localhost"}
+
+
+def snapshot(repo: Path) -> str:
+    """A commit of the checkout as it is: committed work, changes not committed, and new
+    files git does not ignore. Made with an index of its own, so the working tree, the
+    index and every branch stay as they are. HEAD itself when nothing is uncommitted. The
+    commit is kept under SNAPSHOT_REF, so a copy of the repository can fetch it."""
+    head = resolve(repo, "HEAD")
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"), **_NOBODY}
+
+        def git(*args: str) -> str:
+            done = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True,
+                                  check=False, env=env, timeout=_SECONDS)
+            if done.returncode:
+                raise SetupError(f"git {args[0]}: {done.stderr.strip()[:300]}")
+            return done.stdout.strip()
+
+        git("read-tree", head)
+        git("add", "--all")
+        tree = git("write-tree")
+        if tree == git("rev-parse", f"{head}^{{tree}}"):
+            return head
+        commit = git("commit-tree", tree, "-p", head, "-m", "thennow verify: the checkout")
+    run("git", "update-ref", SNAPSHOT_REF, commit, cwd=repo)
+    return commit
+
+
+def fork_point(repo: Path, base: str = "") -> str:
+    """Where the checked-out branch left `base`, by default the remote's default branch
+    (or main, master, develop, whichever exists)."""
+    names = [base] if base else []
+    if not base:
+        with contextlib.suppress(SetupError):
+            names.append(run("git", "symbolic-ref", "--quiet", "--short",
+                             "refs/remotes/origin/HEAD", cwd=repo).strip())
+        names += [f"origin/{b}" for b in ("main", "master", "develop")] + [
+            "main", "master", "develop"]
+    for name in names:
+        if name and has_commit(repo, name):
+            return run("git", "merge-base", "HEAD", name, cwd=repo).strip()
+    raise SetupError("could not tell the default branch: give --base BRANCH")
+
+
+def branch_pull_request(repo: Path) -> int | None:
+    """The open pull request of the checked-out branch, if GitHub has one."""
+    gh = shutil.which("gh") or str(Path.home() / ".local/bin/gh")
+    try:
+        raw = run(gh, "pr", "view", "--json", "number,state", cwd=repo)
+    except SetupError:
+        return None
+    data = json.loads(raw)
+    return int(data["number"]) if data.get("state") == "OPEN" else None

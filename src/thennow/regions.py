@@ -44,11 +44,13 @@ def grid(a: bytes, b: bytes) -> Grid:
     cols, rows = -(-wa // BLOCK), -(-ha // BLOCK)
     step = media.PIXEL_STEP
     hit = f"if(gte(val\\,{step})\\,255\\,0)"
+    # ffmpeg says for each pixel whether it differs, in any of the three colours; the blocks
+    # are counted here. Builds of ffmpeg disagree on what black is in a grey picture (0, or 16
+    # on GitHub's Linux), so nothing is converted or averaged there, and a pixel is read as
+    # nearer black or nearer white, never by its exact value.
     chain = (f"[0]format=gbrp[x];[1]format=gbrp[y];[x][y]blend=all_mode=difference,"
-             f"lutrgb=r='{hit}':g='{hit}':b='{hit}',format=gray,"
-             f"lut=y='if(gt(val\\,0)\\,255\\,0)',"
-             f"pad={cols * BLOCK}:{rows * BLOCK},"
-             f"scale={cols}:{rows}:flags=area")
+             f"lutrgb=r='{hit}':g='{hit}':b='{hit}',extractplanes=r+g+b[r][g][b];"
+             f"[r][g]blend=all_mode=lighten[rg];[rg][b]blend=all_mode=lighten")
     with tempfile.TemporaryDirectory(prefix="thennow-") as tmp:
         pa, pb = Path(tmp) / "a.png", Path(tmp) / "b.png"
         pa.write_bytes(a)
@@ -57,11 +59,26 @@ def grid(a: bytes, b: bytes) -> Grid:
                                str(pb), "-filter_complex", chain, "-frames:v", "1",
                                "-f", "rawvideo", "-pix_fmt", "gray", "-"],
                               capture_output=True, check=False)
-    if done.returncode or len(done.stdout) != cols * rows:
+    if done.returncode or len(done.stdout) != wa * ha:
         raise ValueError(f"ffmpeg could not compare two screenshots: {done.stderr[-200:]!r}")
-    per = BLOCK * BLOCK
-    counts = tuple(round(v * per / 255) for v in done.stdout)
-    return Grid(cols, rows, wa, ha, counts)
+    return Grid(cols, rows, wa, ha, _count(done.stdout, wa, ha, cols, rows))
+
+
+_WHITE = bytes(int(v > 127) for v in range(256))
+
+
+def _count(picture: bytes, width: int, height: int, cols: int, rows: int) -> tuple[int, ...]:
+    """How many pixels of a black and white picture are white, block by block."""
+    white = picture.translate(_WHITE)
+    counts = [0] * (cols * rows)
+    for y in range(height):
+        line = white[y * width:(y + 1) * width]
+        if 1 not in line:
+            continue
+        at = y // BLOCK * cols
+        for col in range(cols):
+            counts[at + col] += line.count(1, col * BLOCK, (col + 1) * BLOCK)
+    return tuple(counts)
 
 
 def mask(noise: Grid) -> set[int]:
@@ -92,22 +109,6 @@ def boxes(g: Grid, skip_top: float = 0.0, ignore: frozenset[int] | set[int] = fr
 
 def share(blocks: set[int], g: Grid) -> float:
     return len(blocks) / (g.cols * g.rows)
-
-
-def draw(png: bytes, found: list[Box], dest: Path) -> Path:
-    """The screenshot with a red frame around every box."""
-    with tempfile.TemporaryDirectory(prefix="thennow-") as tmp:
-        src = Path(tmp) / "in.png"
-        src.write_bytes(png)
-        width = max(3, media.size(png)[0] // 200)
-        frames = ",".join(f"drawbox=x={x0}:y={y0}:w={x1 - x0}:h={y1 - y0}:color=red:t={width}"
-                          for x0, y0, x1, y1 in found) or "null"
-        done = subprocess.run([media.ffmpeg(), "-y", "-loglevel", "error", "-i", str(src),
-                               "-vf", frames, str(dest)], capture_output=True, text=True,
-                              check=False)
-    if done.returncode:
-        raise ValueError(f"ffmpeg could not draw the boxes: {done.stderr[-200:]}")
-    return dest
 
 
 # ---- helpers -------------------------------------------------------------------------------

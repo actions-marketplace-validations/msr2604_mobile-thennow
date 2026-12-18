@@ -12,6 +12,7 @@ class Bucket(StrEnum):
     DEPENDENCY = "dependency"      # may change the screen; there is no app code to walk
     RESOURCE = "resource"          # strings, images, layouts: same
     SNAPSHOT = "snapshot"          # a screenshot test's saved image: a hint, not a change
+    UNREAD = "unread"              # code in a language the finder does not read for this app
     IGNORED = "ignored"            # docs, CI, tests, build tooling
 
 
@@ -37,6 +38,15 @@ _RESOURCE = re.compile(
     r"\.(?:png|jpe?g|webp|svg|gif|ttf|otf|lottie)$|\.(?:storyboard|xib)$", re.I)
 
 
+# what an app declares about itself outside its code: theme, orientation, first screen
+_MANIFEST = re.compile(r"(?:^|/)(?:AndroidManifest\.xml|Info\.plist|app\.json|"
+                       r"app\.config\.[jt]s)$")
+# code an app can be written in. A changed file of one of these that the finder does not
+# read for this app (Java in a Kotlin app, native code in a React Native app) may change a
+# screen: it is never filed as "cannot matter".
+_SOURCE = re.compile(r"\.(?:kt|java|swift|m|mm|h|hpp|c|cc|cpp|dart|jsx?|tsx?|mjs|cjs|cs)$")
+
+
 def bucket(path: str, code_exts: tuple[str, ...]) -> tuple[Bucket, str]:
     """Where a changed file belongs, and why, in words for the report."""
     if _SNAPSHOT.search(path):
@@ -57,6 +67,10 @@ def bucket(path: str, code_exts: tuple[str, ...]) -> tuple[Bucket, str]:
         return Bucket.DEPENDENCY, "dependency or build file"
     if _RESOURCE.search(path):
         return Bucket.RESOURCE, "strings, images or layout"
+    if _MANIFEST.search(path):
+        return Bucket.RESOURCE, "the app's manifest"
+    if _SOURCE.search(path):
+        return Bucket.UNREAD, "code thennow does not read for this app"
     return Bucket.IGNORED, "not part of the app's screens"
 
 

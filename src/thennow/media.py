@@ -95,7 +95,7 @@ def normalise(src: Path, dest: Path) -> Path:
     return dest
 
 
-def side_by_side(before: Path, after: Path, mp4: Path, gif: Path) -> None:
+def side_by_side(before: Path, after: Path, mp4: Path, animated: Path) -> None:
     """Before on the left, after on the right; the shorter one holds its last frame."""
     longest = max(seconds(before), seconds(after), 1.0)
     pad = f"tpad=stop_mode=clone:stop_duration={longest:.2f}"
@@ -105,9 +105,15 @@ def side_by_side(before: Path, after: Path, mp4: Path, gif: Path) -> None:
     _run(["-i", str(before), "-i", str(after), "-filter_complex", joined, "-map", "[v]",
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-maxrate", "2500k",
           "-bufsize", "5000k", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(mp4)])
-    _run(["-i", str(mp4), "-filter_complex",
-          "fps=8,scale=480:-2:flags=lanczos,split[x][y];[x]palettegen=max_colors=96[p];"
-          "[y][p]paletteuse=dither=bayer:bayer_scale=4", str(gif)])
+    gif(mp4, animated)
+
+
+def gif(video: Path, out: Path, width: int = 480) -> Path:
+    """A small looping GIF of a video, for places that do not play videos (a PR comment)."""
+    _run(["-i", str(video), "-filter_complex",
+          f"fps=8,scale={width}:-2:flags=lanczos,split[x][y];[x]palettegen=max_colors=96[p];"
+          "[y][p]paletteuse=dither=bayer:bayer_scale=4", str(out)])
+    return out
 
 
 def _run(args: list[str]) -> None:

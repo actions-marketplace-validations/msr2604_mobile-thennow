@@ -19,7 +19,7 @@ class PrClass(StrEnum):
 class Pick:
     name: str
     kind: str                    # screen or dialog
-    relation: str                # direct or shared
+    relation: str                # direct, shared, or read (named by Claude only)
     hops: int                    # declarations between the change and the surface
     scope: str
     file: str
@@ -27,6 +27,9 @@ class Pick:
     chain: list[str]             # from the changed declaration to the surface
     changed: list[str]           # the changed declarations that lead here
     shown_from: list[str] = field(default_factory=list)   # for a dialog: screens that show it
+    openers: list[str] = field(default_factory=list)      # for a screen: screens that open it
+    why: str = ""                # what a user sees change, when Claude read the change (plan.py)
+    route: list[dict[str, Any]] = field(default_factory=list)   # taps to it: words, fixed
 
 
 @dataclass(slots=True)
@@ -42,8 +45,11 @@ class Report:
     unreached: list[str] = field(default_factory=list)     # changed code no screen runs
     possible: list[dict[str, str]] = field(default_factory=list)   # non-code files that count
     skipped: list[dict[str, str]] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)        # changed code the finder cannot read
+    unjudged: list[str] = field(default_factory=list)      # why "no screen" is not known, in words
     hints: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    screens: list[str] = field(default_factory=list)       # every screen of the app, by name
     seconds: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -77,6 +83,8 @@ def render(report: Report, everything: bool = False) -> str:
         out.append(f"    {pick.file}:{pick.line}")
         if pick.shown_from:
             out.append(f"    shown from: {', '.join(pick.shown_from)}")
+        if pick.openers:
+            out.append(f"    opened from: {', '.join(pick.openers)}")
     if report.others and not everything:
         out.append(f"    and {len(report.others)} more (--all lists them)")
     if shown:
@@ -87,6 +95,8 @@ def render(report: Report, everything: bool = False) -> str:
         out.append("No screen runs: " + ", ".join(report.unreached))
     for item in report.possible:
         out.append(f"Possible change: {item['file']} ({item['why']})")
+    for why in report.unjudged:
+        out.append(f"Could not judge: {why}")
     for hint in report.hints:
         out.append(f"Hint: {hint}")
     if report.skipped:

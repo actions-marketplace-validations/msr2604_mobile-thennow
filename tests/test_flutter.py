@@ -8,6 +8,7 @@ from thennow import surfaces
 from thennow.build import flutter
 from thennow.graph import CodeGraph, Decl
 from thennow.lang import dart
+from thennow.run import Recorder
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -198,3 +199,23 @@ def test_a_failed_build_is_tried_once_more_from_clean(tmp_path: Path,
     steps = [["flutter", "pub", "get"], ["flutter", "build", "apk"]]
     flutter._run_clean(tmp_path, "flutter", steps, {}, tmp_path / "build.log")
     assert ran == [["pub", "get"], ["build", "apk"], ["clean"], ["pub", "get"], ["build", "apk"]]
+
+
+def test_build_arguments_reach_flutter_build_and_keep_their_own_cache(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[list[list[str]]] = []
+    monkeypatch.setattr(flutter, "pinned", lambda _root: ("", ""))
+    monkeypatch.setattr(flutter, "tool", lambda *_a: "flutter")
+    monkeypatch.setattr(flutter, "flavor", lambda _root: "")
+    monkeypatch.setattr(flutter, "environment", lambda *_a: {})
+    monkeypatch.setattr(flutter, "_run_clean", lambda _r, _f, cmds, _e, _l: ran.append(cmds) or 1.0)
+    monkeypatch.setattr(flutter.gradle, "apk_in", lambda *_a: None)
+    define = "--dart-define=LICHESS_HOST=lichess.org"
+    flutter.build(tmp_path, tmp_path, tmp_path / "build.log", [define])
+    assert ran[0][1][-1] == define
+    repo = tmp_path / "app"
+    repo.mkdir()
+    plain = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    other = Recorder(tmp_path / "home", repo, log=lambda _m: None, build_args=[define])
+    assert plain.build_tag == ""
+    assert other.build_tag.startswith("-")

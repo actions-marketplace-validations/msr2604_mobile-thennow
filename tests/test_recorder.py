@@ -13,13 +13,32 @@ from journey_core.errors import ConfigError, DeviceError
 from journey_core.screen import Element, Observation
 from journey_core.testing import FakeLLM
 
-from thennow import media, publish
+from thennow import media, publish, regions, verdict
 from thennow.build import xcode
 from thennow.device import ios
-from thennow.reach import Explorer, Goal, Runner, Step, matching, texts
+from thennow.reach import (
+    LOADING_SECONDS,
+    MAX_STEPS,
+    MAX_WAITS,
+    MIN_STEPS,
+    Explorer,
+    Goal,
+    Runner,
+    Step,
+    matching,
+)
 from thennow.report import Pick, PrClass, Report
-from thennow.run import CONTROL, NEEDS_SIGN_IN, NOT_COMPARED, SAME, Journey, Recorder
-from thennow.workspace import Workspace
+from thennow.run import (
+    CHANGED,
+    CONTROL,
+    NEEDS_SIGN_IN,
+    NOT_COMPARED,
+    SAME,
+    Journey,
+    Recorder,
+    openers_first,
+)
+from thennow.workspace import STALE_RUNS, Workspace
 
 
 class FakePhone:
@@ -91,6 +110,17 @@ def test_labels_match_without_case_and_a_renamed_id_falls_back_to_the_label() ->
     assert matching(els, Step("tap", "Bookmarks", "tab")) is None
 
 
+def test_a_long_label_saved_cut_short_still_finds_its_element() -> None:
+    long = "<i>Rugrats: Search for Reptar</i> Rugrats: Search for Reptar 1998 video game Rugrats"
+    els = (Element(0, "V", desc=long, clickable=True, bounds=(0, 0, 10, 10)),)
+    obs = Observation(b"", els, "app", (1080, 2400))
+    step = Explorer._step("tap", 0, obs)
+    assert step is not None
+    assert len(step.label) == 80
+    assert matching(els, step) is els[0]
+    assert matching(els, Step("tap", "<i>Rugrats")) is None     # a short label must be whole
+
+
 def test_settle_waits_out_a_frozen_spinner() -> None:
     phone = FakePhone()
     looks = iter([True, True, True, False])
@@ -114,6 +144,110 @@ def test_steps_survive_a_round_trip() -> None:
 
 
 # ---- the explorer ---------------------------------------------------------------------------
+class SlowPhone(FakePhone):
+    """Tapping Saved shows a spinner with only Back, until `loads_after` seconds pass
+    (never, when None)."""
+
+    def __init__(self, clock: Clock, loads_after: float | None) -> None:
+        super().__init__()
+        self.clock, self.loads_after, self.opened = clock, loads_after, 0.0
+
+    def tap(self, x: int, y: int) -> None:
+        super().tap(x, y)
+        self.opened = self.clock.now
+
+    def elements(self) -> tuple[Element, ...]:
+        loaded = (self.loads_after is not None
+                  and self.clock.now - self.opened >= self.loads_after)
+        if self.screen == "saved" and not loaded:
+            return (Element(0, "android.view.View", desc="Back", clickable=True,
+                            bounds=(0, 0, 100, 100)),)
+        return super().elements()
+
+    def observe(self, screenshot: bool = True) -> Observation:
+        obs = super().observe(screenshot)
+        names = ",".join(e.label for e in self.elements()).encode()
+        return Observation(names if screenshot else b"", obs.elements, "app", obs.size)
+
+
+def move(name: str, element: int = -1) -> dict[str, object]:
+    return {"move": name, "element": element, "needs_sign_in": False, "reason": "-"}
+
+
+def test_a_wait_lets_a_slow_screen_load_and_is_kept_in_the_path() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=12)
+    answers = iter([move("tap", 2), move("wait"), move("done")])
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [10]).find(
+        Goal("Saved"), lambda: None)
+    assert found.steps == [Step("tap", "Saved"), Step("wait")]
+    assert "No saved updates" in llm.requests[2].prompt
+    assert "did not change" not in llm.requests[2].prompt
+
+
+def test_a_screen_that_never_loads_is_told_to_the_model_and_waits_run_out() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    answers = iter([move("tap", 2)] + [move("wait")] * MAX_WAITS + [move("back")]
+                   + [move("give_up")])
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [10]).find(
+        Goal("Saved"), lambda: None, moves=4)
+    assert found.steps is None
+    after = llm.requests[1 + MAX_WAITS].prompt
+    assert f"You waited {LOADING_SECONDS:g} s and the screen did not change." in after
+    assert "No waits left" in after
+    assert "wait" not in llm.requests[1 + MAX_WAITS].schema["properties"]["move"]["enum"]
+    assert "wait" in llm.requests[0].schema["properties"]["move"]["enum"]
+    assert clock.now >= MAX_WAITS * LOADING_SECONDS
+
+
+def test_waits_do_not_use_up_moves() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    answers = iter([move("wait")] * MAX_WAITS + [move("back")] * 5)
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [40]).find(
+        Goal("X"), lambda: None, moves=2)
+    assert found.why == "not reached in 2 moves"
+    assert found.calls == MAX_WAITS + 3
+
+
+def test_a_saved_wait_replays_by_waiting_for_the_screen() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=5)
+    run = Runner(phone, sleep=clock.sleep, clock=clock)
+    run.run(Step("tap", "Saved"))
+    assert [e.label for e in phone.elements()] == ["Back"]
+    run.run(Step.from_dict(Step("wait").to_dict()))
+    assert run.changed
+    assert 5 <= clock.now < LOADING_SECONDS            # it waited for the load, not longer
+    assert [e.label for e in phone.elements()] == ["No saved updates"]
+
+
+def test_a_wait_on_a_screen_that_never_loads_gives_up_at_the_limit() -> None:
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    run = Runner(phone, sleep=clock.sleep, clock=clock)
+    run.run(Step("tap", "Saved"))
+    run.run(Step("wait"))
+    assert not run.changed
+    assert clock.now == pytest.approx(LOADING_SECONDS, abs=1)
+
+
+def test_a_wait_that_changed_nothing_is_not_kept_in_the_path() -> None:
+    """Saved, it would hold up every replay for the whole wait."""
+    clock = Clock()
+    phone = SlowPhone(clock, loads_after=None)
+    answers = iter([move("tap", 2), move("wait"), move("done")])
+    llm = FakeLLM(lambda _r: next(answers))
+    found = Explorer(llm, Runner(phone, sleep=clock.sleep, clock=clock), [10]).find(
+        Goal("Saved"), lambda: None)
+    assert found.steps == [Step("tap", "Saved")]
+    assert [t.get("move") for t in found.tried] == ["tap", "wait", "done"]   # but it is logged
+
+
 def test_the_explorer_taps_what_the_model_picks_and_stops_when_done() -> None:
     phone = FakePhone()
     answers = iter([{"move": "tap", "element": 2, "needs_sign_in": False, "reason": "tab"},
@@ -152,16 +286,6 @@ def test_an_empty_budget_asks_nothing() -> None:
     assert not llm.requests
 
 
-def test_texts_reads_literals_and_string_resources(tmp_path: Path) -> None:
-    res = tmp_path / "app/src/main/res/values"
-    res.mkdir(parents=True)
-    (res / "strings.xml").write_text('<resources><string name="empty">No saved updates'
-                                     "</string></resources>")
-    (tmp_path / "Screen.kt").write_text('Text(stringResource(R.string.empty))\n'
-                                        'Text("Browse topics")\nval key = "screen_key"\n')
-    assert texts(tmp_path, ["Screen.kt"]) == ["No saved updates", "Browse topics"]
-
-
 # ---- screenshots ------------------------------------------------------------------------------
 def png(width: int, height: int, pixel: bytes, changed: int = 0) -> bytes:
     rows = b""
@@ -190,7 +314,7 @@ def test_screenshots_match_unless_enough_pixels_differ() -> None:
 
 
 # ---- the comment ------------------------------------------------------------------------------
-def test_the_comment_leads_with_changes_and_folds_the_rest() -> None:
+def test_the_comment_shows_plain_pictures_of_the_change_and_folds_the_rest() -> None:
     run = {"id": "r1", "base": "a" * 40, "head": "b" * 40, "platform": "android",
            "variant": "demoDebug", "pr_class": "direct", "version": "0.1", "seconds": {},
            "journeys": [
@@ -199,15 +323,25 @@ def test_the_comment_leads_with_changes_and_folds_the_rest() -> None:
                {"name": "Saved", "why": "its own code changed", "status": "changed",
                 "differ": [1], "shots": 2, "detail": "",
                 "steps": [{"action": "tap", "label": "Saved"}], "files": {}}]}
-    body = publish.render(run, lambda rel, raw: f"U/{rel}{'?raw' if raw else ''}",
-                          {"Saved/gif": "diff/r1/saved/side-by-side.gif"})
+    places = {f"Saved/{k}": f"diff/r1/saved/{k}.png"
+              for k in ("shot_before", "shot_after")}
+    places |= {"Saved/gif": "diff/r1/saved/side-by-side.gif",
+               "Home/after_gif": "diff/r1/home/after.gif"}
+    body = publish.render(run, lambda rel, raw: f"U/{rel}{'?raw' if raw else ''}", places)
     assert body.startswith(publish.MARKER)
-    assert body.index("**Saved**") < body.index("<details>") < body.index("**Home**")
+    assert "**1 screen changed**" in body
+    assert body.index("#### Saved") < body.index("Look the same (1)") < body.index("#### Home")
+    assert "| Before | After |\n" in body
+    assert body.count("hspace=") == 2                   # the pictures stand apart
+    assert body.index("shot_before.png") < body.index("shot_after.png")
+    assert "changed after step 1" in body
+    assert 'src="U/diff/r1/saved/side-by-side.gif?raw"' in body
+    assert "Watch before and after" in body
+    assert 'src="U/diff/r1/home/after.gif?raw"' in body          # the same: after only
+    assert "tap “Saved”" in body
+    assert "No UI or experience change" not in body
     assert publish.title("BookmarksNavKey") == "Bookmarks"
     assert publish.title("TopicDetailRoute") == "Topic detail"
-    assert "changed (after step 1)" in body
-    assert 'src="U/diff/r1/saved/side-by-side.gif?raw"' in body
-    assert "tap “Saved”" in body
 
 
 # ---- saved paths and the plan ------------------------------------------------------------------
@@ -246,10 +380,23 @@ def test_a_shell_change_records_app_start(tmp_path: Path) -> None:
 
 def test_matching_screenshots_mean_no_visible_change() -> None:
     journey = Journey("Saved")
-    Recorder._compare(journey, [(b"x", True), (b"y", True)], [(b"x", True), (b"y", True)])
+    verdict.compare(journey, [(b"x", True), (b"y", True)], [(b"x", True), (b"y", True)])
     assert journey.status == SAME
     assert journey.shots == 2
     assert journey.differ == []
+
+
+def test_the_two_platforms_of_one_app_keep_their_own_paths(tmp_path: Path) -> None:
+    ws = Workspace(tmp_path / "home", tmp_path)
+    ws.save_path("io.app", "About", [{"action": "tap", "label": "Settings"}])
+    ws.note_sign_in("io.app", "Lists", "wall")
+    ws.on("ios")
+    assert (ws.saved_paths(), ws.needs_sign_in()) == ({}, {})
+    ws.save_path("io.app", "About", [{"action": "tap", "label": "More"}])
+    assert ws.path_failed("io.app", "About") == 1
+    ws.on("android")
+    assert ws.saved_paths()["io.app"]["About"][0]["label"] == "Settings"
+    assert ws.stale() == {}
 
 
 # ---- iOS and links -----------------------------------------------------------------------
@@ -381,6 +528,212 @@ def test_an_unexpected_change_leads_the_comment() -> None:
                {"name": "Search", "kind": "control", "why": "not reached", "steps": [],
                 "status": "no visible change", "detail": "", "files": {}}]}
     body = publish.render(run, lambda rel, raw: rel, {})
-    assert body.index("**Unexpected change:**") < body.index("**Home**") < body.index("**Saved**")
+    assert body.index("**Unexpected change:**") < body.index("#### Home") < body.index("#### Saved")
     assert "expected unchanged: Search (no visible change)" in body
     assert "<details>" not in body
+
+
+def test_a_screen_found_to_need_sign_in_costs_no_model_call_the_next_time(
+        tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    asked: list[object] = []
+
+    def answer(r: object) -> dict[str, object]:
+        asked.append(r)
+        return {"move": "give_up", "element": -1, "needs_sign_in": True,
+                "reason": "needs a wallet"}
+
+    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    rec._llm = FakeLLM(answer)
+    device = type("D", (), {"fresh": lambda self, app: None,
+                            "launch": lambda self, app: None})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    wallet = Journey("WalletDetails")
+    first = rec._path(run, wallet, device, runner(FakePhone()), {})
+    again = rec._path(run, wallet, device, runner(FakePhone()), {})
+    assert first.needs_sign_in
+    assert again.needs_sign_in
+    assert len(asked) == 1
+    assert "earlier run" in again.why
+    rec.ws.save_path("pkg", "WalletDetails", [])      # a saved path clears the note
+    assert rec.ws.needs_sign_in() == {"pkg": {}}
+
+
+# ---- getting nearer before searching -------------------------------------------------------
+def test_the_search_starts_on_a_saved_opener_and_keeps_the_way_there(tmp_path: Path) -> None:
+    phone = FakePhone()
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    rec.ws.save_path("pkg", "SavedScreen", [Step("tap", "Saved").to_dict()])
+    seen: list[str] = []
+
+    def answer(r: object) -> dict[str, object]:
+        seen.append(phone.screen)
+        return {"move": "done", "element": -1, "needs_sign_in": False, "reason": "here"}
+
+    rec._llm = FakeLLM(answer)
+    device = type("D", (), {"fresh": lambda self, app: setattr(phone, "screen", "home"),
+                            "launch": lambda self, app: None})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    detail = Journey("SavedDetail", openers=["Elsewhere", "SavedScreen"])
+    found = rec._path(run, detail, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    assert seen == ["saved"]                              # asked once the opener was open
+    assert found.steps == [Step("tap", "Saved")]          # the way there is part of the path
+    prefix = rec.llm.requests[0].prefix                   # type: ignore[attr-defined]
+    assert "Elsewhere, SavedScreen" in prefix
+    assert "starts on `SavedScreen`" in prefix
+    log = json.loads((tmp_path / "run" / "saveddetail" / "explore-base.json").read_text())
+    assert log["started_on"] == "SavedScreen"
+    assert log["moves_allowed"] == 5
+    assert log["tried"][0]["move"] == "done"
+    assert "No saved updates" in log["tried"][0]["on_screen"]
+    assert rec.ws.saved_paths()["pkg"]["SavedDetail"] == [Step("tap", "Saved").to_dict()]
+
+
+def test_every_move_is_kept_when_a_search_fails() -> None:
+    llm = FakeLLM(lambda _r: {"move": "back", "element": -1, "needs_sign_in": False,
+                              "reason": "wrong place"})
+    found = Explorer(llm, runner(FakePhone()), [40]).find(Goal("X"), lambda: None, moves=2)
+    assert found.steps is None
+    assert found.why == "not reached in 2 moves"
+    assert [t.get("step") for t in found.tried[:-1]] == ["back"] * found.calls
+    assert found.tried[-1] == {"end": "not reached in 2 moves"}
+
+
+def test_the_budget_is_shared_over_the_screens_left_to_search(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    rec.ws.save_path("pkg", "Known", [])
+    run = type("R", (), {"app": "pkg"})()
+    five = [Journey(f"S{n}") for n in range(5)]
+    assert rec._share(run, five) == 8                     # 40 calls over 5 searches
+    assert rec._share(run, [*five[:1], Journey("Known")]) == MAX_STEPS   # a saved one is free
+    rec.budget[0] = 6
+    assert rec._share(run, five) == MIN_STEPS             # never below a useful search
+
+
+def test_a_screen_that_opens_another_is_searched_first() -> None:
+    order = openers_first([Journey("Detail", openers=["List"]), Journey("Other"),
+                           Journey("List", openers=["Home"])])
+    assert [j.name for j in order] == ["List", "Detail", "Other"]
+
+
+def test_screens_that_open_each_other_start_with_the_one_that_opens_the_most() -> None:
+    # a hub and its tabs: every screen opens another, so "opens one" orders nothing
+    order = openers_first([
+        Journey("Results", openers=["Game", "Team", "Round"]),
+        Journey("Team", openers=["Results", "Standings", "Round"]),
+        Journey("Standings", openers=["Round"]),
+        Journey("Game", openers=["Results", "Round"]),
+        Journey("Round", openers=["Calendar", "List"])])
+    assert order[0].name == "Round"                       # it opens all four others
+    assert [j.name for j in order[1:3]] == ["Results", "Team"]   # each opens two
+
+
+def fake_regions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Any two different screenshots differ in one box; no ffmpeg needed."""
+    monkeypatch.setattr(regions, "grid", lambda a, b: (a, b))
+    monkeypatch.setattr(regions, "boxes", lambda g, top=0.0, ignore=(): [(0, 0, 10, 10)])
+
+
+def test_a_control_is_judged_on_its_own_screen_not_the_screens_on_the_way(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake_regions(monkeypatch, tmp_path)
+    before = [(b"home", True), (b"saved", True)]
+    on_the_way = [(b"home, new title", True), (b"saved", True)]   # the launch screen changed
+    control = Journey("Saved", CONTROL)
+    verdict.compare(control, before, on_the_way, here=tmp_path, own_only=True)
+    assert control.status == SAME
+    assert control.differ == []
+    assert control.on_the_way == [0]
+    assert "shot_after" not in control.files              # no pictures of a screen on the way
+    assert "on the way" in control.detail
+    target = Journey("Home")                              # a screen the PR changes: every step
+    verdict.compare(target, before, on_the_way, here=tmp_path)
+    assert target.status == CHANGED
+    assert target.differ == [0]
+    itself = Journey("Saved", CONTROL)                    # the control screen itself changed
+    verdict.compare(itself, before, [(b"home", True), (b"saved, moved", True)],
+                      here=tmp_path, own_only=True)
+    assert itself.status == CHANGED
+    assert itself.differ == [1]
+
+
+def test_a_saved_path_is_forgotten_after_failing_in_two_runs_in_a_row(tmp_path: Path) -> None:
+    ws = Workspace(tmp_path / "home", tmp_path)
+    ws.save_path("pkg", "Round", [{"action": "tap", "label": "Round 3, 2 hours ago"}])
+    assert ws.path_failed("pkg", "Round") == 1
+    assert "Round" in ws.saved_paths()["pkg"]             # one bad day keeps it
+    ws.path_worked("pkg", "Round")                        # a replay that works clears the count
+    assert ws.path_failed("pkg", "Round") == 1
+    assert ws.path_failed("pkg", "Round") == STALE_RUNS
+    assert "Round" not in ws.saved_paths()["pkg"]         # stale: forgotten
+    assert ws.stale().get("pkg", {}) == {}
+    ws.save_path("pkg", "Round", [])                      # found again: a fresh start
+    assert "Round" not in ws.stale().get("pkg", {})
+
+
+def test_a_stale_opener_is_skipped_for_the_next_one_and_not_tried_again(tmp_path: Path) -> None:
+    phone = FakePhone()
+    logs: list[str] = []
+    rec = Recorder(tmp_path / "home", tmp_path, log=logs.append)
+    rec.ws.save_path("pkg", "Gone", [Step("tap", "Live event, 2 hours ago").to_dict()])
+    rec.ws.save_path("pkg", "SavedScreen", [Step("tap", "Saved").to_dict(),
+                                            Step("back").to_dict(), Step("tap", "Saved").to_dict()])
+    rec._llm = FakeLLM(lambda _r: {"move": "done", "element": -1, "needs_sign_in": False,
+                                   "reason": "here"})
+    launches: list[str] = []
+    device = type("D", (), {"fresh": lambda self, app: setattr(phone, "screen", "home"),
+                            "launch": lambda self, app: launches.append(app)})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    first = Journey("A", openers=["Gone", "SavedScreen"])  # Gone is nearer, but stale
+    found = rec._path(run, first, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    assert found.steps is not None
+    assert found.steps[0] == Step("tap", "Saved")
+    assert rec.broken == {"Gone"}
+    assert rec.ws.stale()["pkg"] == {"Gone": 1}
+    assert any("could not start on Gone" in line for line in logs)
+    logs.clear()
+    second = Journey("B", openers=["Gone", "SavedScreen"])
+    rec._path(run, second, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    assert not any("Gone" in line for line in logs)       # not tried again in this run
+    assert rec.ws.stale()["pkg"] == {"Gone": 1}           # counted once per run
+
+
+def test_a_saved_path_that_failed_counts_as_a_search_in_the_budget(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    for name in ("Fresh", "Broken", "Shaky"):
+        rec.ws.save_path("pkg", name, [])
+    rec.broken.add("Broken")                              # failed in this run
+    rec.ws.path_failed("pkg", "Shaky")                    # failed in the last run
+    rec.budget[0] = 24
+    run = type("R", (), {"app": "pkg"})()
+    left = [Journey("Fresh"), Journey("Broken"), Journey("Shaky"), Journey("New")]
+    assert rec._share(run, left) == 8                     # 24 over 3: all but Fresh may search
+
+
+def test_controls_prefer_saved_paths_that_have_not_failed_lately(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
+    rec.ws.save_path("pkg", "Short", [])
+    rec.ws.save_path("pkg", "Long", [{"action": "tap", "label": "A"}])
+    rec.ws.save_path("pkg", "Longer", [{"action": "tap", "label": "A"},
+                                       {"action": "tap", "label": "B"}])
+    rec.ws.path_failed("pkg", "Short")
+    report = Report("a", "b", "android", "x", PrClass.DIRECT)
+    run = type("R", (), {"notes": [], "app": "pkg", "journeys": []})()
+    assert [j.name for j in rec._controls(report, run)] == ["Long", "Longer"]
+
+
+def test_no_launches_are_spent_once_the_model_budget_is_gone(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
+    rec.ws.save_path("pkg", "Opener", [])
+    rec.budget[0] = 0
+    launches: list[str] = []
+    device = type("D", (), {"fresh": lambda self, app: None,
+                            "launch": lambda self, app: launches.append(app)})()
+    run = type("R", (), {"app": "pkg", "platform": "android"})()
+    found = rec._path(run, Journey("X", openers=["Opener"]), device, runner(FakePhone()), {})
+    assert found.steps is None
+    assert "budget" in found.why
+    assert launches == []

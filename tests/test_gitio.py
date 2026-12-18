@@ -1,7 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from thennow.gitio import _need, has_commit, parse_diff
+from thennow.gitio import _need, fork_point, has_commit, parse_diff, snapshot
 from thennow.workspace import Workspace
 
 DIFF = """\
@@ -114,3 +114,67 @@ def test_a_shallow_repository_copy_gets_a_commit_on_no_branch(tmp_path: Path) ->
     _need(repo, pr, 1, parent=True)
     src = Workspace(tmp_path / "home", repo).checkout(pr)
     assert (src / "f").read_text() == "pr"
+
+
+# ---- thennow verify: the work in a checkout ---------------------------------------------
+def _git(*args: str, cwd: Path) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _app(tmp_path: Path) -> Path:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    (repo / ".gitignore").write_text("build/\n")
+    (repo / "Home.kt").write_text("Text(\"Hello\")\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-qm", "start", cwd=repo)
+    return repo
+
+
+def test_a_snapshot_holds_uncommitted_and_new_files_and_touches_nothing(
+        tmp_path: Path) -> None:
+    repo = _app(tmp_path)
+    head = _git("rev-parse", "HEAD", cwd=repo)
+    assert snapshot(repo) == head                       # nothing uncommitted: HEAD itself
+    (repo / "Home.kt").write_text("Text(\"Hi\")\n")
+    (repo / "New.kt").write_text("fun New() {}\n")
+    (repo / "build").mkdir()
+    (repo / "build" / "app.apk").write_text("x")
+    status = _git("status", "--porcelain", cwd=repo)
+    commit = snapshot(repo)
+    assert commit != head
+    assert _git("rev-parse", f"{commit}^1", cwd=repo) == head
+    assert _git("show", f"{commit}:Home.kt", cwd=repo) == "Text(\"Hi\")"
+    assert _git("show", f"{commit}:New.kt", cwd=repo) == "fun New() {}"
+    assert "build/app.apk" not in _git("ls-tree", "-r", "--name-only", commit, cwd=repo)
+    assert _git("status", "--porcelain", cwd=repo) == status     # index and tree as they were
+    assert _git("rev-parse", "HEAD", cwd=repo) == head
+    src = Workspace(tmp_path / "home", repo).checkout(commit)
+    assert (src / "New.kt").read_text() == "fun New() {}\n"
+
+
+def test_the_fork_point_is_where_the_branch_left_main(tmp_path: Path) -> None:
+    repo = _app(tmp_path)
+    start = _git("rev-parse", "HEAD", cwd=repo)
+    _git("checkout", "-qb", "work", cwd=repo)
+    (repo / "Home.kt").write_text("Text(\"Hi\")\n")
+    _git("commit", "-qam", "work", cwd=repo)
+    _git("checkout", "-q", "main", cwd=repo)
+    (repo / "Other.kt").write_text("x\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-qm", "main moves on", cwd=repo)
+    _git("checkout", "-q", "work", cwd=repo)
+    assert fork_point(repo) == start
+    assert fork_point(repo, "main") == start
+
+
+def test_a_snapshot_of_a_shallow_clone_reaches_thennows_copy(tmp_path: Path) -> None:
+    origin = _app(tmp_path)
+    repo = tmp_path / "shallow"
+    _git("clone", "-q", "--depth", "1", f"file://{origin}", str(repo), cwd=tmp_path)
+    (repo / "Home.kt").write_text("Text(\"Hi\")\n")
+    commit = snapshot(repo)
+    src = Workspace(tmp_path / "home", repo).checkout(commit)
+    assert (src / "Home.kt").read_text() == "Text(\"Hi\")\n"

@@ -10,10 +10,13 @@ import json
 import plistlib
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from mobile_screen_graph import SetupError
+
+from thennow.build.env import environment
 
 BUILD_TIMEOUT = 60 * 60
 _NOT_APP = ("Tests", "Test", "Widget", "Extension", "Stickers", "Intents", "Clip", "Watch",
@@ -61,8 +64,10 @@ def scheme(where: Path) -> str:
                      "Name it in thennow.yml as `scheme:`")
 
 
-def build(root: Path, derived: Path, log: Path, name: str = "") -> App:
-    """Build the app's scheme for the simulator (Debug, arm64) and return the .app."""
+def build(root: Path, derived: Path, log: Path, name: str = "",
+          extra: Sequence[str] = ()) -> App:
+    """Build the app's scheme for the simulator (Debug, arm64) and return the .app. `extra`:
+    more arguments for xcodebuild, such as NAME=value build settings."""
     where = container(root)
     name = name or scheme(where)
     flag = "-workspace" if where.suffix == ".xcworkspace" else "-project"
@@ -70,12 +75,13 @@ def build(root: Path, derived: Path, log: Path, name: str = "") -> App:
            "-sdk", "iphonesimulator", "-destination", "generic/platform=iOS Simulator",
            "-derivedDataPath", str(derived), "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES",
            "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=",
-           "PROVISIONING_PROFILE_SPECIFIER=", "COMPILER_INDEX_STORE_ENABLE=NO", "build"]
+           "PROVISIONING_PROFILE_SPECIFIER=", "COMPILER_INDEX_STORE_ENABLE=NO", *extra, "build"]
     started = time.monotonic()
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as out:
         try:
-            done = subprocess.run(cmd, cwd=root, stdout=out, stderr=subprocess.STDOUT,
+            done = subprocess.run(cmd, cwd=root, env=environment(), stdout=out,
+                                  stderr=subprocess.STDOUT,
                                   timeout=BUILD_TIMEOUT, check=False)
         except subprocess.TimeoutExpired:
             raise SetupError(f"the {name} build took longer than {BUILD_TIMEOUT // 60} "

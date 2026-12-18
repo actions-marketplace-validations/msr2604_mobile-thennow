@@ -7,13 +7,21 @@ Base and head are built in the same copy one after the other, so the second buil
 incremental.
 """
 
+import fcntl
 import hashlib
 import json
+import os
 import shutil
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from mobile_screen_graph import SetupError
+
 from thennow import gitio
+
+STALE_RUNS = 2       # runs in a row a saved path may fail before it is forgotten
 
 
 def key(repo: Path) -> str:
@@ -30,9 +38,34 @@ class Workspace:
         self.work = home / "work" / self.key
         self.src = self.work / "src"
         self.builds = home / "cache" / "builds" / self.key
-        self.paths_file = home / "cache" / "paths" / f"{self.key}.json"
+        self.on("android")
+
+    def on(self, platform: str) -> None:
+        """Keep the saved paths of `platform`. An app often has one id on both, but its
+        buttons and first-launch pages differ, so a path of one is no path of the other."""
+        name = self.key if platform == "android" else f"{self.key}.{platform}"
+        paths = self.home / "cache" / "paths"
+        self.paths_file = paths / f"{name}.json"
+        self.sign_in_file = paths / f"{name}.sign-in.json"
+        self.stale_file = paths / f"{name}.stale.json"
 
     # ---- the copy ------------------------------------------------------------------
+    @contextmanager
+    def lock(self, wait: bool = True) -> Iterator[None]:
+        """Hold the copy of this repository: one run, or one prepare, at a time. With
+        `wait` False, a held copy is a SetupError at once."""
+        self.work.mkdir(parents=True, exist_ok=True)
+        with (self.work / "lock").open("w") as held:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                raise SetupError("another thennow run is using this repository's copy") \
+                    from None
+            try:
+                yield
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+
     def checkout(self, commit: str) -> Path:
         """The source at `commit`, in thennow's copy. Files git ignores (build folders)
         are kept between checkouts so builds stay incremental."""
@@ -63,37 +96,91 @@ class Workspace:
         built = self.builds / f"{commit}-{variant}{ext}"
         meta = self.builds / f"{commit}-{variant}.json"
         if built.exists() and meta.exists():
+            for kept in (built, meta):
+                os.utime(kept)                # used now: what clears old builds goes by age
             return built, json.loads(meta.read_text(encoding="utf-8"))
         return None
 
-    def keep(self, commit: str, variant: str, built: Path, meta: dict[str, Any]) -> Path:
+    def keep(self, commit: str, variant: str, built: Path, meta: dict[str, Any],
+             finish: Callable[[Path], object] | None = None) -> Path:
+        """Keep a build for later runs. `finish`: work still to do on the kept copy. The
+        facts file is written last: a build without it does not count as kept, so one that
+        was cut short or not finished is built again."""
         self.builds.mkdir(parents=True, exist_ok=True)
         dest = self.builds / f"{commit}-{variant}{built.suffix}"
+        facts = self.builds / f"{commit}-{variant}.json"
+        facts.unlink(missing_ok=True)
         if built.is_dir():
             shutil.rmtree(dest, ignore_errors=True)
             shutil.copytree(built, dest, symlinks=True)
         else:
             shutil.copy2(built, dest)
-        (self.builds / f"{commit}-{variant}.json").write_text(json.dumps(meta, indent=2) + "\n",
-                                                              encoding="utf-8")
+        if finish is not None:
+            finish(dest)
+        facts.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         return dest
 
     # ---- saved paths (R12) ------------------------------------------------------------
     def saved_paths(self) -> dict[str, Any]:
-        if self.paths_file.exists():
-            data: dict[str, Any] = json.loads(self.paths_file.read_text(encoding="utf-8"))
-            return data
-        return {}
+        return _read(self.paths_file)
 
     def save_path(self, app: str, screen: str, steps: list[dict[str, Any]]) -> None:
         data = self.saved_paths()
         data.setdefault(app, {})[screen] = steps
-        self.paths_file.parent.mkdir(parents=True, exist_ok=True)
-        self.paths_file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                                   encoding="utf-8")
+        _write(self.paths_file, data)
+        self._drop(self.sign_in_file, app, screen)
+        self._drop(self.stale_file, app, screen)
 
     def forget_path(self, app: str, screen: str) -> None:
-        data = self.saved_paths()
+        self._drop(self.paths_file, app, screen)
+        self._drop(self.sign_in_file, app, screen)
+        self._drop(self.stale_file, app, screen)
+
+    # A saved path can go stale: it taps what the app showed that day (a live event, a
+    # dated card), which is gone later. Each failed replay is counted; a path that fails
+    # in STALE_RUNS runs in a row is forgotten, and one replay that works clears the count,
+    # so a slow network on one day does not lose a good path.
+    def stale(self) -> dict[str, dict[str, int]]:
+        return _read(self.stale_file)
+
+    def path_failed(self, app: str, screen: str) -> int:
+        """Count a failed replay; forget the path once it has failed STALE_RUNS times."""
+        data = self.stale()
+        count = int(data.setdefault(app, {}).get(screen, 0)) + 1
+        if count >= STALE_RUNS:
+            self.forget_path(app, screen)
+            return count
+        data[app][screen] = count
+        _write(self.stale_file, data)
+        return count
+
+    def path_worked(self, app: str, screen: str) -> None:
+        self._drop(self.stale_file, app, screen)
+
+    # Screens the explorer found need an account, so a later run spends no model calls on
+    # them. A saved path, or `thennow path --forget`, clears the note.
+    def needs_sign_in(self) -> dict[str, dict[str, str]]:
+        return _read(self.sign_in_file)
+
+    def note_sign_in(self, app: str, screen: str, why: str) -> None:
+        data = self.needs_sign_in()
+        data.setdefault(app, {})[screen] = why
+        _write(self.sign_in_file, data)
+
+    @staticmethod
+    def _drop(file: Path, app: str, screen: str) -> None:
+        data = _read(file)
         if data.get(app, {}).pop(screen, None) is not None:
-            self.paths_file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                                       encoding="utf-8")
+            _write(file, data)
+
+
+def _read(file: Path) -> dict[str, Any]:
+    if file.exists():
+        data: dict[str, Any] = json.loads(file.read_text(encoding="utf-8"))
+        return data
+    return {}
+
+
+def _write(file: Path, data: dict[str, Any]) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
