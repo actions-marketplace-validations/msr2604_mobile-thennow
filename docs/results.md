@@ -59,7 +59,17 @@ say "changed") and a rename that changes nothing (it should say "no visible chan
 | UIKit and SwiftUI | iOS | Wikipedia | ✅ changed | ✅ no visible change |
 | SwiftUI | iOS | Ice Cubes | ✅ changed | ✅ no visible change |
 
-16 of 16 gave the expected answer (2026-12-13). A warm run took 1 to 8 minutes.
+16 of 16 gave the expected answer (2026-12-18). A warm run took 2 to 19 minutes.
+
+This table was first measured on 2026-12-13, and measured again after the comparison was
+made stricter (part 4). The second time did not pass at once. The first try found three
+bugs and one thing an emulator does by itself, all fixed before the runs were repeated:
+
+- the iOS recorder asked for the app before it was installed, so no iOS run started
+- a blinking text cursor counted as a change
+- a search for a screen went on from the home screen after the app had closed
+- an emulator with the Play Store updates its WebView soon after it starts, which closes
+  every app that uses one. thennow now records once more when the app leaves the screen
 
 ## 3. Does it raise false alarms?
 
@@ -74,12 +84,12 @@ Two honest notes about that number:
 - 48 more screens could not be reached signed out, or needed an account. They were
   reported as "could not check", not as "the same".
 
-## 4. Since then
+## 4. The stricter comparison
 
 On 2026-12-18 the comparison was made stricter: it now also sees small things (a badge)
 and whole areas that shift colour a little (a background a shade darker), and it checks
-that the app is really the thing on screen. Parts 2 and 3 were measured before that. One
-full run on the example app was repeated after it, with the same result as before.
+that the app is really the thing on screen. Part 2 was measured again after that. Part 3
+was measured before it.
 
 ## What we do not know yet
 

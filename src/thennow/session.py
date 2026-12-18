@@ -13,7 +13,7 @@ from journey_core.errors import DeviceError
 
 from thennow import words
 from thennow.device import Device
-from thennow.reach import Runner, Step, StepFailed, away
+from thennow.reach import GONE, Runner, Step, StepFailed, away
 from thennow.verdict import Shots, slug
 
 LAUNCH_EXTRA = 10.0       # more seconds the first screen may take to stop moving
@@ -109,11 +109,22 @@ class Session:
 
     def take(self, steps: list[Step], screen: str, tag: str,
              record: bool = True) -> Take | None:
-        """Record one journey, again if the device fails; None when it fails twice.
+        """Record one journey, again if the device fails or the app leaves the screen; None
+        when the device fails twice.
         `tag`: which recording of the screen this is (before, after, base2...)."""
         dest = self.folder / slug(screen) / f"{tag}-raw.mp4"
-        return self.safely(f"recording {dest.parent.name}",
-                           lambda: self._take_once(steps, dest, record))
+
+        def job() -> Take:
+            took = self._take_once(steps, dest, record)
+            if took.failed.endswith(GONE):
+                # the system can close an app that did nothing wrong: an emulator with the
+                # Play Store updates WebView after it starts, which ends every app using it.
+                # A build that really closes there closes again
+                self.log(f"{dest.parent.name}: the app left the screen; recording once more")
+                took = self._take_once(steps, dest, record)
+            return took
+
+        return self.safely(f"recording {dest.parent.name}", job)
 
     def _take_once(self, steps: list[Step], dest: Path, record: bool) -> Take:
         """Launch from fresh, every step, a screenshot after each, and whether the screen

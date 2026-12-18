@@ -81,6 +81,8 @@ reach, a screen that kept moving, code it could not read: each is listed with it
 - The status bar at the top of the screen. Its clock and icons change by themselves.
 - A change smaller than about 16 by 16 pixels, or a colour that moves by a hair in a small
   spot. Whole areas that shift colour a little are seen.
+- A thin upright line, like a blinking text cursor. It is left out, so a new line that
+  thin and under 160 pixels tall is missed too.
 - Sound, haptics, speed and what a screen reader says.
 - More than 5 screens in one pull request.
 

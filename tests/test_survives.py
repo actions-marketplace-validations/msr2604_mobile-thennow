@@ -494,3 +494,30 @@ def test_the_device_is_asked_for_its_driver_only_once_an_app_is_on_it(tmp_path: 
 
     run, _ = recorded(tmp_path, Bare(), *two())
     assert [j.status for j in run.journeys] == [SAME, SAME]
+
+
+class ClosedOnce(Device):
+    """The system closes the app once, during the first recording, and never again."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.launches = 0
+
+    def launch(self, app: str) -> None:
+        self.launches += 1
+        super().launch(app)
+
+    def observe(self, screenshot: bool = True) -> Observation:
+        if self.launches != 2:           # launch 1 looks at how the app starts
+            return super().observe(screenshot)
+        return Observation(b"home screen" if screenshot else b"", (),
+                           "com.android.launcher3", (10, 20))
+
+
+def test_an_app_the_system_closed_once_is_recorded_again(tmp_path: Path) -> None:
+    start = Journey("App start", how="launch")
+    device = ClosedOnce()
+    _, said = recorded(tmp_path, device, start)
+    assert any("recording once more" in line for line in said)
+    assert start.status == SAME
+    assert "not on screen" not in start.detail

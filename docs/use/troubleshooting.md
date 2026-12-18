@@ -30,7 +30,7 @@ Start here: on a Mac, run `thennow doctor`. On GitHub, open the job's log and do
 | **needs sign-in** | The screen is behind a login. thennow never signs in. Nothing to do |
 | **not compared**: the screen kept moving | An animation that never stops, or a screen that is still loading. Try `THENNOW_SLOW=2` |
 | **not compared**: most of the screen changes by itself | A live feed, a video or an ad fills the screen, so pictures cannot be compared |
-| **the app is not on screen** | The app closed or crashed at that step. If it says so only for the changed app, the pull request broke it |
+| **the app is not on screen** | The app closed or crashed at that step, twice: thennow records once more before it says this. If it says so only for the changed app, the pull request broke it |
 | **N more screens past the limit of 5** | Only 5 screens are recorded for one pull request. Split the change, or accept the ⚠️ |
 | **changed code thennow could not read** | C or C++, or native code inside a React Native or Flutter app. thennow cannot tell which screens it reaches |
 | **changed files outside the app's folder** | You use `subdir`, and the change is elsewhere in the repository. The app may use it, so thennow does not say "no change" |
