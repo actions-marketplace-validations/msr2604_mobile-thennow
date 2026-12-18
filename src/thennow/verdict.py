@@ -13,7 +13,7 @@ screenshots and failures; this module decides. The rules fail closed:
   reaches was compared, and nothing was left out.
 """
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,8 @@ UNEXPECTED = "unexpected change"          # a control screen changed
 CONTROL = "control"                       # a journey's kind: a screen the PR should not touch
 AFTER = "after"                           # a journey's kind: the changed app only, no compare
 AFTER_ONLY = "after only"                 # its status: recorded on head, nothing to compare
+
+SAY_LEFT_OUT = 0.05                       # of a screen: from here on a "same" says so
 
 # a run's result, in one word
 NO_SCREEN = "no screen affected"
@@ -60,6 +62,12 @@ class Journey:
     openers: list[str] = field(default_factory=list)   # screens whose code opens it
     route: list[dict[str, Any]] = field(default_factory=list)   # taps Claude read in the code
     on_the_way: list[int] = field(default_factory=list)   # control: earlier steps that differ
+    unfound: bool = False                 # the search on base did not find it: head is tried
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> "Journey":
+        known = {f.name for f in fields(Journey)}
+        return Journey(**{k: v for k, v in data.items() if k in known})
 
 
 @dataclass(slots=True)
@@ -88,6 +96,15 @@ class Run:
 
     def to_dict(self) -> dict[str, Any]:
         return {"schema": SCHEMA, **asdict(self)}
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> "Run":
+        """A run read back from its report.json. Keys this version does not know are left."""
+        known = {f.name for f in fields(Run)} - {"journeys"}
+        blank = dict.fromkeys(("id", "repo", "base", "head", "platform", "framework"), "")
+        run = Run(**{**blank, **{k: v for k, v in data.items() if k in known}})
+        run.journeys = [Journey.from_dict(j) for j in data.get("journeys") or []]
+        return run
 
 
 # ---- one journey: base against head -------------------------------------------------------
@@ -145,6 +162,11 @@ def compare(journey: Journey, before: Shots, after: Shots, skip_top: float = 0.0
         journey.status, journey.detail = NOT_COMPARED, str(err)
         return
     journey.shots = len(pairs)
+    _decide(journey, last, own_only)
+
+
+def _decide(journey: Journey, last: int, own_only: bool) -> None:
+    """The status of a journey whose steps are compared. `last`: its own screen's step."""
     if own_only:
         journey.on_the_way = [n for n in journey.differ if n < last]
         journey.differ = [n for n in journey.differ if n == last]
@@ -164,10 +186,17 @@ def compare(journey: Journey, before: Shots, after: Shots, skip_top: float = 0.0
                           "changed app, so it cannot be told whether it is new")
     else:
         journey.status = SAME
+        said = []
         if journey.on_the_way:
             steps = ", ".join(str(n) for n in journey.on_the_way)
-            journey.detail = (f"screens on the way to it differ (step {steps}); "
-                              "only the screen itself is judged")
+            said.append(f"screens on the way to it differ (step {steps}); "
+                        "only the screen itself is judged")
+        left_out = max((share for n, share in journey.masked.items()
+                        if not own_only or n == str(last)), default=0.0)
+        if left_out >= SAY_LEFT_OUT:
+            # "the same" is said about what was compared: say how much was not
+            said.append(f"{left_out:.0%} of the screen changes by itself and was left out")
+        journey.detail = "; ".join(said)
 
 
 def _masks(n: int, pairs: list[tuple[Shots, Shots]] | None) -> set[int]:
@@ -198,6 +227,43 @@ def clear(journey: Journey) -> None:
         journey.files.pop(key, None)
 
 
+# ---- what the search and the recording found -------------------------------------------------
+def out_of_reach(journey: Journey, why: str, sign_in: bool) -> None:
+    """A screen a signed-out recording cannot show, known before anything runs."""
+    journey.status = NEEDS_SIGN_IN if sign_in else NOT_REACHED
+    journey.detail = why
+
+
+def not_found(journey: Journey, why: str, needs_sign_in: bool) -> None:
+    """The search on base did not get to the screen. That proves nothing about the base
+    build, so the screen is looked for on head too (`find_on_head`)."""
+    journey.status = NEEDS_SIGN_IN if needs_sign_in else NOT_REACHED
+    journey.detail = f"on base: {why}"
+    journey.unfound = True
+
+
+def find_on_head(journey: Journey) -> bool:
+    """Is this a screen to look for again on head? Not a control: it has a saved path."""
+    return journey.unfound and journey.status == NOT_REACHED and journey.kind != CONTROL
+
+
+def broke(journey: Journey, side: str, failed: str) -> None:
+    """A step of the way failed while it was recorded on `side`, where nothing was known
+    to work before: the screen was not reached."""
+    journey.status, journey.detail = NOT_REACHED, f"on {side}, {failed}"
+
+
+def found_on_head(journey: Journey) -> None:
+    """Found on head after the search failed on base: new, until the path is tried there."""
+    journey.status, journey.detail = NEW, "not reached on the base build"
+    journey.unfound = False
+
+
+def to_compare(journey: Journey) -> None:
+    """Both builds were recorded: the pictures decide."""
+    journey.status, journey.detail = NOT_COMPARED, ""
+
+
 # ---- when the device fails -------------------------------------------------------------------
 def device_failed(journey: Journey, why: str) -> None:
     """The device, not the app, failed while this screen was recorded: nothing is known
@@ -213,8 +279,8 @@ def unconfirmed(journey: Journey, why: str) -> None:
     if journey.status == CHANGED:
         clear(journey)
         journey.status = NOT_COMPARED
-        journey.detail = ("it looks different, but the device failed before it could be "
-                          f"recorded again to make sure: {why}")
+        journey.detail = ("it looks different, but it could not be recorded again to make "
+                          f"sure: {why}")
 
 
 # ---- what a failure on head means ------------------------------------------------------------
@@ -265,6 +331,37 @@ def outcome(run: Run) -> str:
     if run.skipped or unchecked(run):
         return UNVERIFIED
     return SAME if picks else NO_SCREEN
+
+
+@dataclass(slots=True)
+class Shown:
+    """A run's journeys by what they showed, for whoever writes it up."""
+
+    alarms: list[Journey]          # controls that changed
+    controls: list[Journey]        # the other controls
+    changed: list[Journey]         # screens the change reaches that changed or are new
+    same: list[Journey]            # ... that look the same
+    after_only: list[Journey]      # the changed app alone, nothing compared
+    unchecked: list[Journey]       # ... that could not be compared
+
+
+_ORDER = {UNEXPECTED: -1, CHANGED: 0, NEW: 1, NOT_COMPARED: 2, NOT_REACHED: 3,
+          NEEDS_SIGN_IN: 4, SAME: 5, AFTER_ONLY: 6}
+
+
+def by_status(journeys: list[Journey]) -> list[Journey]:
+    """What needs a reader's eye first comes first."""
+    return sorted(journeys, key=lambda j: _ORDER.get(j.status, 9))
+
+
+def shown(run: Run) -> Shown:
+    every = by_status(run.journeys)
+    alarms = [j for j in every if j.status == UNEXPECTED]
+    picks = [j for j in every if j.kind != CONTROL]
+    return Shown(alarms, [j for j in every if j.kind == CONTROL and j not in alarms],
+                 [j for j in picks if j.status in (CHANGED, NEW)],
+                 [j for j in picks if j.status == SAME],
+                 [j for j in picks if j.status == AFTER_ONLY], by_status(unchecked(run)))
 
 
 def slug(name: str) -> str:

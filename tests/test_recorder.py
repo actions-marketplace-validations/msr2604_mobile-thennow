@@ -10,13 +10,16 @@ from pathlib import Path
 
 import pytest
 from journey_core.errors import ConfigError, DeviceError
+from journey_core.llm import Request
 from journey_core.screen import Element, Observation
 from journey_core.testing import FakeLLM
 
-from thennow import media, publish, regions, verdict
+from thennow import journeys, media, publish, regions, verdict
 from thennow.build import xcode
 from thennow.device import ios
+from thennow.journeys import openers_first
 from thennow.reach import (
+    GONE,
     LOADING_SECONDS,
     MAX_STEPS,
     MAX_WAITS,
@@ -25,18 +28,21 @@ from thennow.reach import (
     Goal,
     Runner,
     Step,
+    away,
+    loading,
     matching,
 )
 from thennow.report import Pick, PrClass, Report
-from thennow.run import (
+from thennow.run import Recorder
+from thennow.session import Session
+from thennow.verdict import (
     CHANGED,
     CONTROL,
     NEEDS_SIGN_IN,
     NOT_COMPARED,
     SAME,
     Journey,
-    Recorder,
-    openers_first,
+    Run,
 )
 from thennow.workspace import STALE_RUNS, Workspace
 
@@ -88,6 +94,12 @@ class Clock:
 def runner(phone: FakePhone) -> Runner:
     clock = Clock()
     return Runner(phone, sleep=clock.sleep, clock=clock)
+
+
+def at(device: object, runner: Runner, folder: Path = Path("/nowhere")) -> Session:
+    """A session on a stand-in device, with no string table to read."""
+    return Session(device, "pkg", folder, lambda _m: None,        # type: ignore[arg-type]
+                   runner=runner, strings={})
 
 
 # ---- steps -------------------------------------------------------------------------------
@@ -327,7 +339,8 @@ def test_the_comment_shows_plain_pictures_of_the_change_and_folds_the_rest() -> 
               for k in ("shot_before", "shot_after")}
     places |= {"Saved/gif": "diff/r1/saved/side-by-side.gif",
                "Home/after_gif": "diff/r1/home/after.gif"}
-    body = publish.render(run, lambda rel, raw: f"U/{rel}{'?raw' if raw else ''}", places)
+    body = publish.render(Run.from_dict(run),
+                          lambda rel, raw: f"U/{rel}{'?raw' if raw else ''}", places)
     assert body.startswith(publish.MARKER)
     assert "**1 screen changed**" in body
     assert body.index("#### Saved") < body.index("Look the same (1)") < body.index("#### Home")
@@ -358,12 +371,11 @@ def test_paths_are_saved_per_app_and_screen(tmp_path: Path) -> None:
 def test_the_plan_lists_sign_in_screens_without_recording_them(tmp_path: Path) -> None:
     repo = tmp_path / "app"
     repo.mkdir()
-    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
     report = Report("a", "b", "android", "native-compose", PrClass.DIRECT, picks=[
         Pick("Saved", "screen", "direct", 1, "", "Saved.kt", 3, ["Saved"], ["Saved"]),
         Pick("Account", "screen", "shared", 2, "sign_in", "Acc.kt", 1, ["X", "Account"], ["X"])])
     run = type("R", (), {"notes": []})()
-    plan = rec._plan(report, run)
+    plan = journeys.plan(report, run)
     assert [(j.name, j.status) for j in plan] == [("Saved", NOT_COMPARED),
                                                   ("Account", NEEDS_SIGN_IN)]
     assert plan[0].file == "Saved.kt"
@@ -372,9 +384,8 @@ def test_the_plan_lists_sign_in_screens_without_recording_them(tmp_path: Path) -
 def test_a_shell_change_records_app_start(tmp_path: Path) -> None:
     repo = tmp_path / "app"
     repo.mkdir()
-    rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
     run = type("R", (), {"notes": []})()
-    plan = rec._plan(Report("a", "b", "android", "x", PrClass.SHELL), run)
+    plan = journeys.plan(Report("a", "b", "android", "x", PrClass.SHELL), run)
     assert [(j.name, j.how) for j in plan] == [("App start", "launch")]
 
 
@@ -507,14 +518,13 @@ def test_controls_are_saved_screens_the_change_does_not_reach(tmp_path: Path) ->
     rec.ws.save_path("pkg", "Search", [{"action": "tap", "label": "Search"}])
     report = Report("a", "b", "android", "x", PrClass.DIRECT, picks=[
         Pick("Saved", "screen", "direct", 0, "", "Saved.kt", 3, ["Saved"], ["Saved"])])
-    run = type("R", (), {"notes": [], "app": "pkg", "journeys": rec._plan(report, type(
+    run = type("R", (), {"notes": [], "app": "pkg", "journeys": journeys.plan(report, type(
         "R", (), {"notes": []})())})()
-    chosen = rec._controls(report, run)
+    chosen = journeys.controls(report, run, rec.ws, 2, rec.log)
     assert [(j.name, j.kind) for j in chosen] == [("Home", CONTROL), ("Search", CONTROL)]
     shell = Report("a", "b", "android", "x", PrClass.SHELL)
-    assert rec._controls(shell, run) == []
-    rec.controls = 0
-    assert rec._controls(report, run) == []
+    assert journeys.controls(shell, run, rec.ws, 2, rec.log) == []
+    assert journeys.controls(report, run, rec.ws, 0, rec.log) == []
 
 
 def test_an_unexpected_change_leads_the_comment() -> None:
@@ -527,7 +537,7 @@ def test_an_unexpected_change_leads_the_comment() -> None:
                 "status": "unexpected change", "detail": "", "files": {}},
                {"name": "Search", "kind": "control", "why": "not reached", "steps": [],
                 "status": "no visible change", "detail": "", "files": {}}]}
-    body = publish.render(run, lambda rel, raw: rel, {})
+    body = publish.render(Run.from_dict(run), lambda rel, raw: rel, {})
     assert body.index("**Unexpected change:**") < body.index("#### Home") < body.index("#### Saved")
     assert "expected unchanged: Search (no visible change)" in body
     assert "<details>" not in body
@@ -545,13 +555,12 @@ def test_a_screen_found_to_need_sign_in_costs_no_model_call_the_next_time(
                 "reason": "needs a wallet"}
 
     rec = Recorder(tmp_path / "home", repo, log=lambda _m: None)
-    rec._llm = FakeLLM(answer)
+    rec.ways.llm = FakeLLM(answer)
     device = type("D", (), {"fresh": lambda self, app: None,
                             "launch": lambda self, app: None})()
-    run = type("R", (), {"app": "pkg", "platform": "android"})()
     wallet = Journey("WalletDetails")
-    first = rec._path(run, wallet, device, runner(FakePhone()), {})
-    again = rec._path(run, wallet, device, runner(FakePhone()), {})
+    first = rec.ways.path(at(device, runner(FakePhone())), wallet)
+    again = rec.ways.path(at(device, runner(FakePhone())), wallet)
     assert first.needs_sign_in
     assert again.needs_sign_in
     assert len(asked) == 1
@@ -571,15 +580,14 @@ def test_the_search_starts_on_a_saved_opener_and_keeps_the_way_there(tmp_path: P
         seen.append(phone.screen)
         return {"move": "done", "element": -1, "needs_sign_in": False, "reason": "here"}
 
-    rec._llm = FakeLLM(answer)
+    rec.ways.llm = FakeLLM(answer)
     device = type("D", (), {"fresh": lambda self, app: setattr(phone, "screen", "home"),
                             "launch": lambda self, app: None})()
-    run = type("R", (), {"app": "pkg", "platform": "android"})()
     detail = Journey("SavedDetail", openers=["Elsewhere", "SavedScreen"])
-    found = rec._path(run, detail, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    found = rec.ways.path(at(device, runner(phone), tmp_path / "run"), detail, "base", 5)
     assert seen == ["saved"]                              # asked once the opener was open
     assert found.steps == [Step("tap", "Saved")]          # the way there is part of the path
-    prefix = rec.llm.requests[0].prefix                   # type: ignore[attr-defined]
+    prefix = rec.ways.llm.requests[0].prefix                   # type: ignore[attr-defined]
     assert "Elsewhere, SavedScreen" in prefix
     assert "starts on `SavedScreen`" in prefix
     log = json.loads((tmp_path / "run" / "saveddetail" / "explore-base.json").read_text())
@@ -603,12 +611,11 @@ def test_every_move_is_kept_when_a_search_fails() -> None:
 def test_the_budget_is_shared_over_the_screens_left_to_search(tmp_path: Path) -> None:
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     rec.ws.save_path("pkg", "Known", [])
-    run = type("R", (), {"app": "pkg"})()
     five = [Journey(f"S{n}") for n in range(5)]
-    assert rec._share(run, five) == 8                     # 40 calls over 5 searches
-    assert rec._share(run, [*five[:1], Journey("Known")]) == MAX_STEPS   # a saved one is free
+    assert rec.ways.share("pkg", five) == 8                     # 40 calls over 5 searches
+    assert rec.ways.share("pkg", [*five[:1], Journey("Known")]) == MAX_STEPS   # a saved one is free
     rec.budget[0] = 6
-    assert rec._share(run, five) == MIN_STEPS             # never below a useful search
+    assert rec.ways.share("pkg", five) == MIN_STEPS             # never below a useful search
 
 
 def test_a_screen_that_opens_another_is_searched_first() -> None:
@@ -679,22 +686,21 @@ def test_a_stale_opener_is_skipped_for_the_next_one_and_not_tried_again(tmp_path
     rec.ws.save_path("pkg", "Gone", [Step("tap", "Live event, 2 hours ago").to_dict()])
     rec.ws.save_path("pkg", "SavedScreen", [Step("tap", "Saved").to_dict(),
                                             Step("back").to_dict(), Step("tap", "Saved").to_dict()])
-    rec._llm = FakeLLM(lambda _r: {"move": "done", "element": -1, "needs_sign_in": False,
+    rec.ways.llm = FakeLLM(lambda _r: {"move": "done", "element": -1, "needs_sign_in": False,
                                    "reason": "here"})
     launches: list[str] = []
     device = type("D", (), {"fresh": lambda self, app: setattr(phone, "screen", "home"),
                             "launch": lambda self, app: launches.append(app)})()
-    run = type("R", (), {"app": "pkg", "platform": "android"})()
     first = Journey("A", openers=["Gone", "SavedScreen"])  # Gone is nearer, but stale
-    found = rec._path(run, first, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    found = rec.ways.path(at(device, runner(phone), tmp_path / "run"), first, "base", 5)
     assert found.steps is not None
     assert found.steps[0] == Step("tap", "Saved")
-    assert rec.broken == {"Gone"}
+    assert rec.ways.broken == {"Gone"}
     assert rec.ws.stale()["pkg"] == {"Gone": 1}
     assert any("could not start on Gone" in line for line in logs)
     logs.clear()
     second = Journey("B", openers=["Gone", "SavedScreen"])
-    rec._path(run, second, device, runner(phone), {}, tmp_path / "run", "base", 5)
+    rec.ways.path(at(device, runner(phone), tmp_path / "run"), second, "base", 5)
     assert not any("Gone" in line for line in logs)       # not tried again in this run
     assert rec.ws.stale()["pkg"] == {"Gone": 1}           # counted once per run
 
@@ -703,12 +709,11 @@ def test_a_saved_path_that_failed_counts_as_a_search_in_the_budget(tmp_path: Pat
     rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
     for name in ("Fresh", "Broken", "Shaky"):
         rec.ws.save_path("pkg", name, [])
-    rec.broken.add("Broken")                              # failed in this run
+    rec.ways.broken.add("Broken")                              # failed in this run
     rec.ws.path_failed("pkg", "Shaky")                    # failed in the last run
     rec.budget[0] = 24
-    run = type("R", (), {"app": "pkg"})()
     left = [Journey("Fresh"), Journey("Broken"), Journey("Shaky"), Journey("New")]
-    assert rec._share(run, left) == 8                     # 24 over 3: all but Fresh may search
+    assert rec.ways.share("pkg", left) == 8           # 24 over 3: all but Fresh may search
 
 
 def test_controls_prefer_saved_paths_that_have_not_failed_lately(tmp_path: Path) -> None:
@@ -722,7 +727,8 @@ def test_controls_prefer_saved_paths_that_have_not_failed_lately(tmp_path: Path)
     rec.ws.path_failed("pkg", "Short")
     report = Report("a", "b", "android", "x", PrClass.DIRECT)
     run = type("R", (), {"notes": [], "app": "pkg", "journeys": []})()
-    assert [j.name for j in rec._controls(report, run)] == ["Long", "Longer"]
+    chosen = journeys.controls(report, run, rec.ws, 2, rec.log)
+    assert [j.name for j in chosen] == ["Long", "Longer"]
 
 
 def test_no_launches_are_spent_once_the_model_budget_is_gone(tmp_path: Path) -> None:
@@ -732,8 +738,83 @@ def test_no_launches_are_spent_once_the_model_budget_is_gone(tmp_path: Path) -> 
     launches: list[str] = []
     device = type("D", (), {"fresh": lambda self, app: None,
                             "launch": lambda self, app: launches.append(app)})()
-    run = type("R", (), {"app": "pkg", "platform": "android"})()
-    found = rec._path(run, Journey("X", openers=["Opener"]), device, runner(FakePhone()), {})
+    found = rec.ways.path(at(device, runner(FakePhone())), Journey("X", openers=["Opener"]))
     assert found.steps is None
     assert "budget" in found.why
     assert launches == []
+
+
+# ---- is it the app, and is it ready ------------------------------------------------------
+def _look(front: str, *elements: Element) -> Observation:
+    return Observation(b"", elements, front, (1080, 2400))
+
+
+def test_the_home_screen_in_front_is_not_the_app() -> None:
+    icon = Element(0, "android.widget.TextView", text="Clock", bounds=(0, 0, 90, 90))
+    assert away(_look("com.acme"), "com.acme") == ""
+    assert away(_look("com.google.android.apps.nexuslauncher", icon), "com.acme") == GONE
+    assert away(_look("com.apple.springboard"), "com.acme") == GONE
+    assert away(None, "com.acme") == ""                # nothing was looked at: not known
+
+
+def test_a_question_over_the_app_is_part_of_using_it() -> None:
+    allow = Element(0, "Button", text="Allow", clickable=True, bounds=(0, 0, 90, 90))
+    assert away(_look("com.apple.springboard", allow), "com.acme") == ""
+    assert away(_look("com.google.android.permissioncontroller", allow), "com.acme") == ""
+
+
+def test_the_system_saying_the_app_stopped_is_not_the_app() -> None:
+    said = Element(0, "android.widget.TextView", text="Acme keeps stopping",
+                   bounds=(0, 0, 900, 90))
+    assert away(_look("android", said), "com.acme") == "the app stopped"
+
+
+@pytest.mark.parametrize(("element", "busy"), [
+    (Element(0, "android.widget.ProgressBar", bounds=(0, 0, 50, 50)), True),
+    (Element(0, "android.widget.TextView", text="Loading…", bounds=(0, 0, 50, 50)), True),
+    # a bar that says how far it is, and words that only sound like waiting
+    (Element(0, "android.widget.ProgressBar", desc="40%", bounds=(0, 0, 900, 8)), False),
+    (Element(0, "android.widget.TextView", text="In progress", bounds=(0, 0, 50, 50)), False),
+    (Element(0, "android.widget.TextView", text="Downloading maps", bounds=(0, 0, 50, 50)),
+     False),
+])
+def test_what_counts_as_still_loading(element: Element, busy: bool) -> None:
+    assert loading(_look("app", element)) is busy
+
+
+def test_the_explorer_never_acts_on_the_home_screen() -> None:
+    """When the app closes during a search, it is started again. A tap on its icon would
+    be saved as part of the way to the screen."""
+    phone = FakePhone()
+    looks = iter(["launcher", "app", "app"])
+    real = phone.observe
+
+    def observe(screenshot: bool = True) -> Observation:
+        seen = real(screenshot)
+        if not screenshot:
+            return seen
+        front = next(looks, "app")
+        if front == "launcher":
+            icon = Element(0, "android.widget.TextView", text="Predicted app: Acme",
+                           clickable=True, bounds=(0, 0, 90, 90))
+            return Observation(b"home", (icon,), "com.android.launcher3", (1080, 2400))
+        return seen
+
+    phone.observe = observe  # type: ignore[method-assign]
+    asked: list[Request] = []
+
+    def answer(request: Request) -> dict[str, object]:
+        asked.append(request)
+        return {"move": "done", "element": -1, "needs_sign_in": False, "reason": "here"}
+
+    starts: list[int] = []
+    clock = Clock()
+    quiet = Runner(phone, sleep=clock.sleep, clock=clock)
+    quiet.settle = lambda *_a, **_k: b""                    # type: ignore[method-assign]
+    found = Explorer(FakeLLM(answer), quiet, [40], "app").find(
+        Goal("Saved"), lambda: starts.append(1), moves=4)
+    assert found.steps == []
+    assert len(starts) == 2                                 # the first start, and once more
+    assert len(asked) == 1
+    assert "Predicted app" not in asked[0].prompt           # the home screen was never shown
+    assert found.tried[0]["left"].startswith("the app is not on screen")

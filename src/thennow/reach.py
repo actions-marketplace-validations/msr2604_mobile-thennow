@@ -1,12 +1,12 @@
 """Getting from the app's first screen to a picked screen, and doing it again.
 
 A path is a list of steps that name what to touch by its label or id, never by position, so
-the same path runs on the base build and the head build (R17). Paths come, in this order
-(R11), from an earlier run, from a deep link found in source, or from the explorer: the
+the same path runs on the base build and the head build. Paths come, in this order,
+from an earlier run, from a deep link found in source, or from the explorer: the
 model looks at the screen and picks one thing to touch at a time. Every path that works is
-saved for the next run (R12).
+saved for the next run.
 
-The explorer never signs in (R13). It stops when the goal needs an account, and says so.
+The explorer never signs in. It stops when the goal needs an account, and says so.
 """
 
 import re
@@ -22,7 +22,7 @@ from mobile_screen_graph import SetupError
 
 from thennow import media, slow
 
-WAIT_SECONDS = slow.wait(10.0)  # for an element to appear (R18: wait, never sleep)
+WAIT_SECONDS = slow.wait(10.0)  # for an element to appear (wait, never sleep)
 SETTLE_SECONDS = slow.wait(6.0)  # for the screen to stop changing
 STILL_SECONDS = 1.0             # unchanged this long counts as settled (late cards load)
 OPEN_ASK_SECONDS = 3.0          # for iOS to ask "Open in …?" after a link
@@ -30,7 +30,7 @@ MAX_STEPS = 10                  # explorer moves for one screen, at most
 MIN_STEPS = 4                   # ... and at least, while the run's budget lasts
 LOADING_SECONDS = slow.wait(20.0)  # a "wait" move gives a loading screen this long to change
 MAX_WAITS = 2                   # "wait" moves in one search; they do not use up moves
-MAX_CALLS = 40                  # model calls for one run: the hard token cap (section 11)
+MAX_CALLS = 40                  # model calls for one run: the hard cap on what a run costs
 LABEL_CHARS = 80                # a saved label keeps this much of a long one
 
 
@@ -127,6 +127,7 @@ class Runner:
         self.phone = phone
         self._open = opener
         self.settled = True                 # did the last `settle` see the screen stop?
+        self.seen: Observation | None = None    # the last look `settle` took
         self.changed = True                 # did the last "wait" see the screen change?
         self._sleep = sleep
         self._clock = clock
@@ -220,18 +221,18 @@ class Runner:
         last, since = obs.png, self._clock()
         until = since + wait
         deadline = until + SETTLE_SECONDS
+        self.seen, self.settled = obs, False
         while self._clock() < deadline:
             self._sleep(0.3)
             obs = self.phone.observe(screenshot=True)
+            self.seen = obs
             early = past and self._clock() < until and still(past, obs.png)
             if not still(last, obs.png) or loading(obs) or early:
                 last, since = obs.png, self._clock()
             elif self._clock() - since >= STILL_SECONDS:
                 self.settled = True
                 return obs.png
-        self.settled = False
         return last
-
 
     def starts_slowly(self, limit: float) -> bool:
         """Does the app that was just launched sit on a launch screen? A screen with words
@@ -249,11 +250,33 @@ class Runner:
         return False
 
 
-_LOADING = re.compile(r"loading|progress|spinner|please wait", re.IGNORECASE)
+_LOADING_ID = re.compile(r"loading|progress|spinner|please.?wait", re.IGNORECASE)
+_LOADING_WORDS = re.compile(r"\bloading\b|\bplease wait\b", re.IGNORECASE)
 # busy indicators by what they are, in any language: Android's ProgressBar and Compose's
 # progress indicators, iOS's UIActivityIndicatorView and ProgressView, React Native's
 # ActivityIndicator, Flutter's progress indicators, shimmer and skeleton placeholders
 _BUSY = re.compile(r"Progress|ActivityIndicator|Spinner|Shimmer|Skeleton", re.IGNORECASE)
+_HOME = "com.apple.springboard"
+_STOPPED = re.compile(r"keeps stopping|has stopped|isn.t responding", re.IGNORECASE)
+GONE = "the app is not on screen: it closed or never opened"
+
+
+def away(obs: Observation | None, app: str) -> str:
+    """Why what is on screen is not the app, in words; "" when it is, or cannot be told.
+    The home screen in front, or the system saying the app stopped, is a picture of
+    something else: comparing it would call two crashes "no visible change". Another
+    app's sheet over this one (a permission question, a share sheet) is part of using it."""
+    front = obs.foreground if obs is not None else ""
+    if obs is None or not front or front == app:
+        return ""
+    if front == _HOME:
+        # a question from iOS over the app is SpringBoard's too: then there is one to read
+        return "" if obs.elements else GONE
+    if "launcher" in front.lower():
+        return GONE
+    if any(_STOPPED.search(e.label) for e in obs.elements):
+        return "the app stopped"
+    return ""
 
 
 def still(a: bytes, b: bytes) -> bool:
@@ -274,10 +297,15 @@ def _names(obs: Observation) -> list[str]:
 
 
 def loading(obs: Observation) -> bool:
-    """Is something on screen a busy indicator?"""
-    return any(e.area > 0 and (_BUSY.search(e.kind) or _LOADING.search(e.short_id)
-                               or _LOADING.search(e.label))
-               for e in obs.elements)
+    """Is something on screen a busy indicator? A bar that states how far it is (a number
+    in its own words: a download at 40%, a profile half filled in) is part of the screen,
+    not a sign that the screen is still loading."""
+    def busy(e: Element) -> bool:
+        if _BUSY.search(e.kind) or _LOADING_ID.search(e.short_id):
+            return not any(c.isdigit() for c in e.label)
+        return _LOADING_WORDS.search(e.label) is not None
+
+    return any(e.area > 0 and busy(e) for e in obs.elements)
 
 
 # ---- finding a path ----------------------------------------------------------------------
@@ -357,10 +385,11 @@ def listing(obs: Observation) -> str:
 
 
 class Explorer:
-    def __init__(self, llm: LLM, runner: Runner, budget: list[int]) -> None:
+    def __init__(self, llm: LLM, runner: Runner, budget: list[int], app: str = "") -> None:
         self.llm = llm
         self.runner = runner
         self.budget = budget                    # model calls left in this run, shared
+        self.app = app                          # its id, to tell when it is not on screen
 
     def find(self, goal: Goal, start: Callable[[], None], moves: int = MAX_STEPS) -> Found:
         """Look for `goal` from where `start` leaves the app, in at most `moves` moves."""
@@ -381,6 +410,14 @@ class Explorer:
                 return gave("the run's model budget is used up")
             self.runner.settle()
             obs = self.runner.phone.observe(screenshot=True)
+            if self.app and away(obs, self.app):
+                # the app closed, or a move left it. The model is never asked about the
+                # home screen: a tap on an icon there would be saved as part of the way
+                tried.append({"left": away(obs, self.app), "after": len(steps)})
+                start()
+                steps.clear()
+                taken += 1
+                continue
             so_far = "\n".join(f"{n}. {s.says()}" for n, s in enumerate(steps, 1)) or "none"
             request = Request(system=_SYSTEM, prefix=describe(goal),
                               prompt=f"Moves so far:\n{so_far}\n{self._note(stuck, waits)}\n"

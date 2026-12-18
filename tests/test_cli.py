@@ -9,7 +9,7 @@ from journey_core.errors import DeviceError
 
 from conftest import Write
 from test_react_native import FILES
-from thennow import cli, finder, gitio, paths
+from thennow import cli, finder, gitio, options, paths
 from thennow.cli import main
 from thennow.gitio import FileChange
 from thennow.report import PrClass, Report
@@ -127,10 +127,10 @@ def test_run_fails_the_job_on_an_alarm_only_when_asked(repo: Path, tmp_path: Pat
 def test_background_jobs_keep_the_given_apks(tmp_path: Path) -> None:
     args = cli._parser().parse_args(["start", "--base-apk", "base.apk", "--head-apk",
                                      str(tmp_path / "head.apk"), "--no-post"])
-    argv = cli._verify_argv(args)
+    argv = options.verify_argv(args)
     assert argv[argv.index("--base-apk") + 1] == str(Path("base.apk").resolve())
     assert argv[argv.index("--head-apk") + 1] == str(tmp_path / "head.apk")
-    plain = cli._verify_argv(cli._parser().parse_args(["start"]))
+    plain = options.verify_argv(cli._parser().parse_args(["start"]))
     assert "--base-apk" not in plain
     assert "--head-apk" not in plain
 
@@ -197,3 +197,44 @@ def test_github_says_whether_a_pull_request_is_a_strangers(
         data: dict[str, object], fork: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gitio, "run", lambda *_a, **_k: json.dumps(data))
     assert gitio.from_fork(Path(), 7) is fork
+
+
+def test_a_line_from_the_app_cannot_command_the_job(capsys: pytest.CaptureFixture[str]) -> None:
+    """GitHub reads a log line that starts with `::` as a command."""
+    cli._say("::error::boom: could not reach\n  ::warning::x\nSaved: no visible change")
+    assert capsys.readouterr().out == (": :error::boom: could not reach\n"
+                                       "  : :warning::x\nSaved: no visible change\n")
+
+
+def _repo_with(tmp_path: Path, files: dict[str, str]) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for n, (name, text) in enumerate(files.items()):
+        (repo / name).write_text(text)
+        for cmd in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit",
+                                    "-qm", str(n)]):
+            if n == 0 and cmd[0] == "add":
+                subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", *cmd], cwd=repo, check=True)
+    return repo
+
+
+def test_first_mistakes_get_plain_words(tmp_path: Path,
+                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """A wrong branch name, a folder that is no repository, a repository with no app."""
+    repo = _repo_with(tmp_path, {"README.md": "a\n", "notes.txt": "b\n"})
+    assert main(["screens", "--repo", str(repo), "--diff", "nope..HEAD"]) == 2
+    assert "no commit, branch or tag named 'nope'" in capsys.readouterr().err
+    (tmp_path / "plain").mkdir()
+    assert main(["screens", "--repo", str(tmp_path / "plain"), "--diff", "a..b"]) == 2
+    assert "is not a git repository" in capsys.readouterr().err
+    assert main(["screens", "--repo", str(repo), "--diff", "HEAD~1..HEAD"]) == 2
+    assert "no Android or iOS app was found" in capsys.readouterr().err
+
+
+def test_the_version_is_the_same_everywhere() -> None:
+    """A release is tagged with the package's version; the files a reader sees agree."""
+    root = Path(__file__).parent.parent
+    version = cli.__version__
+    assert f"\nversion: {version}\n" in (root / "CITATION.cff").read_text()
+    assert f"\n## {version} (" in (root / "CHANGELOG.md").read_text()

@@ -1,7 +1,7 @@
 """thennow: before and after videos of the mobile screens a pull request changes.
 
-This version holds the screen finder: it reads a diff and names the screens that run the
-changed code, ranked, each with the chain of code that leads there. It reads files only.
+It finds the screens a change touches, builds the app before and after, records each screen
+on an emulator or simulator, compares the pictures, and writes one comment or one page.
 """
 
-__version__ = "0.0.1"
+__version__ = "1.0.0"

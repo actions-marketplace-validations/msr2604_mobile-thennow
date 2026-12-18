@@ -76,6 +76,14 @@ def test_a_link_out_of_the_project_is_not_read(app: Write) -> None:
     assert words.files_named(root / "repo", "SavedScreen") == []
 
 
+def test_a_path_that_leads_out_of_the_project_is_not_read(app: Write) -> None:
+    """The file of a screen may be named by Claude, which read a stranger's change."""
+    root = app({"secret.kt": 'Text("My private words")',
+                "repo/Saved.kt": 'Text("No saved updates")'})
+    out = str(root / "secret.kt")
+    assert words.shown(root / "repo", ["../secret.kt", out, "Saved.kt"]) == ["No saved updates"]
+
+
 def test_the_nearest_file_names_come_first_and_tests_never(app: Write) -> None:
     root = app({"a/SavedBaselineProfile.kt": "", "b/SavedScreen.kt": "", "c/Saved.kt": "",
                 "app/src/test/java/com/x/SavedTest.kt": "", "d/Other.kt": ""})

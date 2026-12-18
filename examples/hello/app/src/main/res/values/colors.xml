@@ -1,0 +1,10 @@
+<resources>
+    <color name="coffee">#5D4037</color>
+    <color name="cream">#FBF6F0</color>
+    <color name="card">#FFFFFF</color>
+    <color name="ink">#2B211D</color>
+    <color name="soft_ink">#7A6A62</color>
+    <color name="plain">#D9D2CC</color>
+    <color name="leaf">#2E7D32</color>
+    <color name="line">#EADFD6</color>
+</resources>

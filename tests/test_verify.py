@@ -6,8 +6,10 @@ from typing import Any
 import pytest
 from mobile_screen_graph import SetupError
 
-from thennow import cli, gitio, publish
-from thennow.run import (
+from thennow import cli, gitio, options, publish
+from thennow.agent import commands
+from thennow.run import Recorder
+from thennow.verdict import (
     CHANGED,
     CONTROL,
     NEEDS_SIGN_IN,
@@ -18,7 +20,6 @@ from thennow.run import (
     UNEXPECTED,
     UNVERIFIED,
     Journey,
-    Recorder,
     Run,
     outcome,
 )
@@ -77,11 +78,10 @@ def test_verify_posts_on_the_branchs_pull_request_and_writes_a_summary(
 
 
 def test_the_comment_says_when_uncommitted_work_was_recorded() -> None:
-    data = _run(Journey("Saved", status=CHANGED)).to_dict()
-    data |= {"version": "0.1", "seconds": {}, "pr_class": "direct"}
-    assert "uncommitted" not in publish.render(data, lambda rel, raw: rel, {})
-    data["local"] = True
-    assert "uncommitted work" in publish.render(data, lambda rel, raw: rel, {})
+    run = _run(Journey("Saved", status=CHANGED))
+    assert "uncommitted" not in publish.render(run, lambda rel, raw: rel, {})
+    run.local = True
+    assert "uncommitted work" in publish.render(run, lambda rel, raw: rel, {})
 
 
 def test_verify_without_a_pull_request_writes_a_page_and_says_what_it_could_not_check(
@@ -108,7 +108,7 @@ def test_start_passes_every_verify_option_on(tmp_path: Path) -> None:
              "flutter", "--subdir", "app", "--avd", "Pixel", "--no-noise-check",
              "--controls=1", "--keep"]
     args = cli._parser().parse_args(["start", "--repo", str(tmp_path), *given])
-    again = cli._parser().parse_args(["verify", *cli._verify_argv(args)])
+    again = cli._parser().parse_args(["verify", *options.verify_argv(args)])
     for name in ("platform", "base", "setup", "build_arg", "no_post", "committed", "framework",
                  "subdir", "avd", "no_noise_check", "controls", "keep"):
         assert getattr(again, name) == getattr(args, name), name
@@ -121,7 +121,7 @@ def test_the_pre_push_hook_starts_a_job_and_never_blocks_the_push(tmp_path: Path
     hook = repo / ".git" / "hooks" / "pre-push"
     assert cli.main(["hook", "install", "--repo", str(repo), "--platform", "android"]) == 0
     text = hook.read_text()
-    assert cli.HOOK_MARK in text
+    assert commands.HOOK_MARK in text
     assert "-m thennow start --repo" in text
     assert "--committed --platform android" in text
     assert text.rstrip().endswith("exit 0")
@@ -165,5 +165,5 @@ def test_watch_builds_each_new_fork_point_once_and_retries_a_busy_copy(
     monkeypatch.setattr(gitio, "fork_point", lambda _r, _b: next(forks))
     monkeypatch.setattr(Recorder, "prepare", prepare)
     args = cli._parser().parse_args(["watch", "--repo", str(tmp_path)])
-    assert cli._watch(args, forever=True, sleep=sleep) == 0
+    assert commands.watch(args, forever=True, sleep=sleep) == 0
     assert built == ["a" * 40, "a" * 40, "b" * 40]     # busy, built, then the new fork point

@@ -11,8 +11,10 @@ from mobile_screen_graph import SetupError
 from thennow import apps, setup
 from thennow.build import gradle
 from thennow.cli import main
-from thennow.run import Recorder, Run
+from thennow.options import Options
+from thennow.run import Recorder
 from thennow.setup import AVD, Machine, image, plan
+from thennow.verdict import Run
 
 
 def record(ran: list[list[str]], code: int) -> Callable[[Sequence[str]], int]:
@@ -171,14 +173,14 @@ def test_given_apks_are_used_as_they_are_and_must_be_one_app(
     base, head = tmp_path / "base.apk", tmp_path / "head.apk"
     base.write_bytes(b"x")
     head.write_bytes(b"y")
-    rec = Recorder(tmp_path / "home", tmp_path, apks=(base, head))
+    rec = Recorder(tmp_path / "home", tmp_path, options=Options(apks=(base, head)))
     monkeypatch.setattr(rec.ws, "checkout", lambda commit: tmp_path)
     run = Run("id", str(tmp_path), "b" * 40, "h" * 40, "android", "compose")
     monkeypatch.setattr(apps, "sdk_root", lambda: sdk)
     kind = apps.kind("android", "compose", "", tmp_path)
-    assert rec._given(run, kind, ("base", "head")) == [base, head]
+    assert rec.builds._given(run, kind, ("base", "head")) == [base, head]
     assert (run.app, run.variant) == ("com.example.app", "given")
     calls = iter(["com.base.app", "com.head.app"])
     monkeypatch.setattr(gradle, "package_of", lambda _a, _s: next(calls))
     with pytest.raises(SetupError, match="different apps"):
-        rec._given(run, kind, ("base", "head"))
+        rec.builds._given(run, kind, ("base", "head"))

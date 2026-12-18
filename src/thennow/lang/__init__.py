@@ -5,7 +5,7 @@ from pathlib import Path
 from mobile_screen_graph import Framework, Platform, SetupError
 
 from thennow.graph import CodeGraph
-from thennow.lang import dart, js, kotlin, swift
+from thennow.lang import dart, java, js, kotlin, objc, swift
 
 _KOTLIN = {Framework.NATIVE_COMPOSE, Framework.NATIVE_VIEWS, Framework.COMPOSE_MULTIPLATFORM}
 _SWIFT = {Framework.SWIFTUI, Framework.UIKIT}
@@ -18,9 +18,9 @@ def code_exts(framework: Framework, platform: Platform) -> tuple[str, ...]:
     if framework is Framework.FLUTTER:
         return dart.EXTS
     if framework in _KOTLIN or (framework is Framework.NATIVE and platform is Platform.ANDROID):
-        return kotlin.EXTS
+        return kotlin.EXTS + java.EXTS
     if framework in _SWIFT or framework is Framework.NATIVE:
-        return swift.EXTS
+        return swift.EXTS + objc.EXTS
     raise SetupError(f"thennow cannot read {framework.value} apps yet")
 
 
@@ -32,7 +32,7 @@ def build(root: Path, framework: Framework, platform: Platform) -> CodeGraph:
         js.read(root, graph, platform.value)
     elif exts == dart.EXTS:
         dart.read(root, graph)
-    elif exts == kotlin.EXTS:
+    elif kotlin.EXTS[0] in exts:
         kotlin.read(root, graph)
     else:
         swift.read(root, graph)

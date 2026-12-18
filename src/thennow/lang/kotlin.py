@@ -1,4 +1,6 @@
-"""Kotlin: top-level functions, types and values, and who names whom.
+"""Kotlin, and the Java next to it: top-level functions, types and values, and who names
+whom. The two languages share packages and imports, so one reader takes both (java.py says
+what a Java line declares).
 
 A name is matched to a declaration the way Kotlin itself would, as far as text allows: a
 declaration in the same file first, else one whose package the file is in or imports (by
@@ -13,7 +15,7 @@ from pathlib import Path
 from mobile_screen_graph import scan
 
 from thennow.graph import CodeGraph, Decl
-from thennow.lang import layout
+from thennow.lang import java, layout
 from thennow.lang.layout import Head, Text
 
 EXTS = (".kt",)
@@ -76,10 +78,13 @@ def _header(text: Text) -> _File:
 
 
 def read(root: Path, graph: CodeGraph) -> None:
-    """Add the Kotlin under `root` to `graph`: its declarations, then the uses."""
-    files = [_header(layout.read(p, root)) for p in scan.source_files(root, EXTS)]
+    """Add the Kotlin and Java under `root` to `graph`: the declarations, then the uses."""
+    files = [_header(layout.read(p, root))
+             for p in scan.source_files(root, EXTS + java.EXTS)]
     spans = {f.text.rel: layout.until_next(f.text, layout.heads(
-        f.text, 0, 0, len(f.text.lines) - 1, parse), len(f.text.lines) - 1) for f in files}
+        f.text, 0, 0, len(f.text.lines) - 1,
+        java.parse if f.text.rel.endswith(java.EXTS) else parse), len(f.text.lines) - 1)
+        for f in files}
     previews = {"Preview"} | {
         head.name for f in files for head, start, _ in spans[f.text.rel]
         if "annotation" in head.mods and _marked(f.text, start, head, {"Preview"})}

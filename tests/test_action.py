@@ -1,8 +1,10 @@
 """The GitHub Action's own scripts, run here as a runner would, with stand-in tools."""
 
+import json
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -62,6 +64,8 @@ def runner(tmp_path: Path) -> Runner:
     ({"HEAD_APK": "a.apk"}, "both base-apk and head-apk"),
     ({"SHALLOW": "true"}, "fetch-depth: 0"),
     ({"EVENT": "pull_request_target"}, "without secrets"),
+    # a repository that sends its secrets to forks: a stranger's build would run next to them
+    ({"HEAD_REPO": "stranger/app"}, "does not build a stranger's code"),
 ])
 def test_what_cannot_work_is_refused_before_anything_runs(runner: Runner, env: dict[str, str],
                                                           said: str) -> None:
@@ -74,7 +78,8 @@ def test_what_cannot_work_is_refused_before_anything_runs(runner: Runner, env: d
 @pytest.mark.parametrize(("env", "post"), [
     ({}, "true"),
     ({"POST": "false"}, "false"),
-    ({"HEAD_REPO": "stranger/app"}, "false"),              # a fork's token cannot write
+    ({"HEAD_REPO": "stranger/app", "HAS_CLAUDE": "false"}, "false"),   # a fork cannot write
+    ({"HEAD_REPO": "stranger/app", "BASE_APK": "a", "HEAD_APK": "b"}, "false"),
     ({"EVENT": "pull_request_target", "HEAD_REPO": "stranger/app", "BASE_APK": "a",
       "HEAD_APK": "b"}, "true"),                           # this event's token can
 ])
@@ -187,7 +192,7 @@ def test_the_jobs_end_is_thennows(runner: Runner, code: int, result: str, says: 
 # ---- the token ----------------------------------------------------------------------
 def test_the_token_reaches_claude_code_and_no_one_else(runner: Runner) -> None:
     runner.tool("claude", 'echo "$CLAUDE_CODE_OAUTH_TOKEN|$*"',
-                runner.temp / "thennow-claude-code" / "bin")
+                runner.temp / "thennow-claude-code" / "node_modules" / ".bin")
     done = runner.run("Sign in Claude Code", THENNOW_CLAUDE_AUTH="tok$en 'x'")
     assert done.returncode == 0
     assert "tok" not in done.stdout + done.stderr
@@ -215,3 +220,27 @@ def test_every_option_is_in_the_guide() -> None:
     assert len(inputs) == 11
     for name in inputs:
         assert f"`{name}`" in guide, name
+
+
+# ---- what the action installs ----------------------------------------------------------------
+ROOT = Path(__file__).parent.parent
+
+
+def test_every_install_is_an_exact_version_with_a_checksum() -> None:
+    """What the action installs runs next to the repository's tokens."""
+    wanted = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
+    names = {re.split(r"[<>=!~ ]", dep, maxsplit=1)[0] for dep in wanted} | {"setuptools"}
+    locked = (ROOT / "action-deps" / "requirements.txt").read_text()
+    pins = dict(re.findall(r"^([\w.-]+)==(\S+) \\$", locked, re.M))
+    assert set(pins) >= names, "run `make lock`"
+    for name in pins:
+        assert re.search(rf"^{re.escape(name)}==.*\n    --hash=sha256:[0-9a-f]{{64}}", locked, re.M)
+    assert "--require-hashes" in ACTION
+    assert "--no-build-isolation" in ACTION               # nothing fetched to build thennow
+    lock = json.loads((ROOT / "action-deps" / "package-lock.json").read_text())
+    asked = json.loads((ROOT / "action-deps" / "package.json").read_text())["dependencies"]
+    for name, version in asked.items():
+        assert lock["packages"][f"node_modules/{name}"]["version"] == version
+    assert all("integrity" in entry for where, entry in lock["packages"].items() if where)
+    assert "npm ci" in ACTION
+    assert "npm install" not in ACTION

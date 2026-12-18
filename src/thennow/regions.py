@@ -1,7 +1,10 @@
-"""Where two screenshots differ, as boxes (V2).
+"""Where two screenshots differ, as boxes.
 
 The screen is cut into square blocks. ffmpeg works out, for every block, how many of its
-pixels differ between the two pictures (a channel moving by `media.PIXEL_STEP` or more).
+pixels differ between the two pictures. A pixel differs clearly when a channel moves by
+`media.PIXEL_STEP` or more, and faintly from `FAINT_STEP` on. One clear pixel makes a block
+differ. Faint ones do only when they fill the block: a background, a button or a theme
+that changed its colour a little shifts whole areas evenly, which chance does not.
 Blocks that differ and touch, or nearly touch, join into one box. Two things are left
 out: the status bar, and the blocks of a noise mask, which are the blocks that already
 differ between two recordings of the same base build (a clock, a feed, an ad).
@@ -16,21 +19,36 @@ from thennow import media
 
 BLOCK = 16                  # pixels on a side
 GAP = 1                     # blocks: boxes closer than this join
-MIN_SHARE = 0.0003          # of the screen: a box with fewer differing pixels is noise
+MIN_SHARE = 0.0001          # of the screen: a box with fewer differing pixels is noise
 NOISY = 0.5                 # of the screen: a mask larger than this cannot be judged
+FAINT_STEP = 8              # a channel difference from here on is faint, below it nothing
+CURSOR_WIDE = 8             # pixels: a text cursor is an upright line no wider than this
+CURSOR_TALL = 160           # ... and no taller than this
+FAINT_FILL = 0.9            # of a block: this much of it faint, and the block differs
 
 
 @dataclass(slots=True, frozen=True)
 class Grid:
-    """How many pixels of each block differ, row by row."""
+    """How many pixels of each block differ, row by row: clearly, and at least faintly."""
     cols: int
     rows: int
     width: int
     height: int
     counts: tuple[int, ...]
+    faint: tuple[int, ...] = ()
 
     def hot(self) -> set[int]:
-        return {i for i, n in enumerate(self.counts) if n}
+        return {i for i in range(len(self.counts)) if self.pixels(i)}
+
+    def pixels(self, i: int) -> int:
+        """The pixels of block `i` that count as differing."""
+        faint = self.faint[i] if self.faint and self._filled(i) else 0
+        return max(self.counts[i], faint)
+
+    def _filled(self, i: int) -> bool:
+        wide = min(BLOCK, self.width - i % self.cols * BLOCK)
+        high = min(BLOCK, self.height - i // self.cols * BLOCK)
+        return self.faint[i] >= FAINT_FILL * wide * high
 
 
 Box = tuple[int, int, int, int]          # x0, y0, x1, y1 in pixels, x1 and y1 exclusive
@@ -42,12 +60,13 @@ def grid(a: bytes, b: bytes) -> Grid:
     if (wa, ha) != (wb, hb):
         raise ValueError("the screenshots are not the same size")
     cols, rows = -(-wa // BLOCK), -(-ha // BLOCK)
-    step = media.PIXEL_STEP
-    hit = f"if(gte(val\\,{step})\\,255\\,0)"
-    # ffmpeg says for each pixel whether it differs, in any of the three colours; the blocks
-    # are counted here. Builds of ffmpeg disagree on what black is in a grey picture (0, or 16
-    # on GitHub's Linux), so nothing is converted or averaged there, and a pixel is read as
-    # nearer black or nearer white, never by its exact value.
+    hit = (f"if(gte(val\\,{media.PIXEL_STEP})\\,255\\,if(gte(val\\,{FAINT_STEP})\\,128"
+           "\\,0))")
+    # ffmpeg says for each pixel whether it differs, clearly (white) or faintly (grey), in any
+    # of the three colours; the blocks are counted here. Builds of ffmpeg disagree on what
+    # black is in a grey picture (0, or 16 on GitHub's Linux), so nothing is converted or
+    # averaged there, and a pixel is read as nearest black, grey or white, never by its
+    # exact value.
     chain = (f"[0]format=gbrp[x];[1]format=gbrp[y];[x][y]blend=all_mode=difference,"
              f"lutrgb=r='{hit}':g='{hit}':b='{hit}',extractplanes=r+g+b[r][g][b];"
              f"[r][g]blend=all_mode=lighten[rg];[rg][b]blend=all_mode=lighten")
@@ -61,15 +80,18 @@ def grid(a: bytes, b: bytes) -> Grid:
                               capture_output=True, check=False)
     if done.returncode or len(done.stdout) != wa * ha:
         raise ValueError(f"ffmpeg could not compare two screenshots: {done.stderr[-200:]!r}")
-    return Grid(cols, rows, wa, ha, _count(done.stdout, wa, ha, cols, rows))
+    return Grid(cols, rows, wa, ha, _count(done.stdout, wa, ha, cols, rows, _WHITE),
+                _count(done.stdout, wa, ha, cols, rows, _NOT_BLACK))
 
 
-_WHITE = bytes(int(v > 127) for v in range(256))
+_WHITE = bytes(int(v > 191) for v in range(256))
+_NOT_BLACK = bytes(int(v > 64) for v in range(256))
 
 
-def _count(picture: bytes, width: int, height: int, cols: int, rows: int) -> tuple[int, ...]:
-    """How many pixels of a black and white picture are white, block by block."""
-    white = picture.translate(_WHITE)
+def _count(picture: bytes, width: int, height: int, cols: int, rows: int,
+           level: bytes) -> tuple[int, ...]:
+    """How many pixels of a grey picture are at `level` or lighter, block by block."""
+    white = picture.translate(level)
     counts = [0] * (cols * rows)
     for y in range(height):
         line = white[y * width:(y + 1) * width]
@@ -96,8 +118,8 @@ def boxes(g: Grid, skip_top: float = 0.0, ignore: frozenset[int] | set[int] = fr
     least = MIN_SHARE * g.width * g.height
     found: list[tuple[int, Box]] = []
     for group in _groups(hot, g.cols):
-        pixels = sum(g.counts[i] for i in group)
-        if pixels < least:
+        pixels = sum(g.pixels(i) for i in group)
+        if pixels < least or _cursor(g, group, pixels):
             continue
         xs = [i % g.cols for i in group]
         ys = [i // g.cols for i in group]
@@ -105,6 +127,19 @@ def boxes(g: Grid, skip_top: float = 0.0, ignore: frozenset[int] | set[int] = fr
                min((max(ys) + 1) * BLOCK, g.height))
         found.append((pixels, box))
     return [b for _, b in _merge(found)]
+
+
+def _cursor(g: Grid, group: set[int], pixels: int) -> bool:
+    """Is this difference a text cursor that blinked: a thin upright line, taller than one
+    block and a few pixels wide? It shows in one screenshot and not in the next whatever
+    the app does, on every screen with a text field in focus."""
+    if len({i % g.cols for i in group}) > 2:
+        return False
+    rows: dict[int, int] = {}
+    for i in group:
+        rows[i // g.cols] = rows.get(i // g.cols, 0) + g.pixels(i)
+    return (2 <= len(rows) <= CURSOR_TALL // BLOCK and pixels <= CURSOR_WIDE * CURSOR_TALL
+            and all(n <= CURSOR_WIDE * BLOCK for n in rows.values()))
 
 
 def share(blocks: set[int], g: Grid) -> float:

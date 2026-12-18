@@ -1,67 +1,90 @@
 # thennow on your Mac
 
-No CI? Run thennow on your own Mac before you open a pull request.
+Run thennow on your own Mac before you open a pull request, or when you have no CI.
+Android and iOS. (Linux works too, for Android.)
 
 ## 1. Install
 
+You need Python 3.12 or newer (`python3 --version`; `brew install python@3.12` if older).
+
 ```bash
-pipx install mobile-thennow     # or: uv tool install mobile-thennow
+pipx install mobile-thennow      # or: uv tool install mobile-thennow
 thennow setup
 ```
 
-(Not on PyPI yet: until then, `pipx install git+https://github.com/msr2604/mobile-thennow`.)
+(Or straight from the source: `pipx install git+https://github.com/msr2604/mobile-thennow`.)
 
-`thennow setup` shows what it will install and asks first:
+`thennow setup` shows what it will install, and asks first:
 
-- ffmpeg, the GitHub CLI and a JDK 17 (Homebrew)
+- ffmpeg, the GitHub CLI and a JDK 17 (with Homebrew)
 - Google's Android tools, the emulator and one Android image (about 1.5 GB)
 - one emulator named `thennow`
 
-It skips anything you already have. If you use Android Studio, it uses your SDK and your
-emulator. Then check: `thennow doctor`.
+It skips what you already have. If you use Android Studio, it uses your SDK.
 
 ## 2. Sign in once
 
 ```bash
-gh auth login            # to post on your pull requests
-claude auth login        # optional: lets the AI find new screens
+gh auth login            # to read and comment on your pull requests
+claude auth login        # Claude reads the change and finds the screens
 ```
 
-## 3. Use it
+thennow uses your Claude plan through Claude Code. It never uses an API key.
+
+## 3. Check
+
+```bash
+thennow doctor
+```
+
+Every line should say `ok`. A line that says `MISSING` also says how to fix it.
+
+## 4. Run it
 
 ```bash
 cd my-app
-thennow run --pr 123                          # record and comment on PR 123
-thennow run --diff main..my-branch --no-post  # just open a local page
+thennow run --diff main..my-branch --no-post   # a local page, nothing is posted
+thennow run --pr 123                           # record and comment on pull request 123
 ```
 
-Already built the APKs? Skip the build:
+The first run takes 10 to 20 minutes, mostly building the app twice. When it ends you see:
 
-```bash
-thennow run --pr 123 --base-apk base.apk --head-apk head.apk
+```text
+  Saved: changed
+  Home [control]: no visible change
+report: /Users/you/.thennow/runs/20261218-101500-3a04ef5/report.html
+result: changed
 ```
+
+Open the report in a browser. It has the videos and the pictures.
+
+The next run is faster: builds and the taps to each screen are kept in `~/.thennow`.
 
 ## If it guesses wrong
 
-thennow guesses which part of the app to build. Name it instead:
+thennow guesses which app to build. You can name it:
 
-- `--module :phone`: the Android app module
-- `--variant prodDebug`: the Android build variant (for Flutter: the flavor)
-- `--scheme MyApp`: the iOS scheme (for Flutter: the flavor)
+| Flag | For |
+|---|---|
+| `--module :phone` | the Android app module |
+| `--variant prodDebug` | the Android build variant, or the Flutter flavor |
+| `--scheme MyApp` | the iOS scheme, or the Flutter flavor |
+| `--subdir apps/mobile` | an app that is not at the top of the repository |
+| `--setup "make deps"` | a command to run before each build, in thennow's clean copy |
+| `--base-apk a.apk --head-apk b.apk` | apps you already built: then nothing is built |
 
-On a slow machine, `THENNOW_SLOW=2 thennow run ...` doubles every wait.
-
-An Expo app has no android or ios folder until it is made: give
+An Expo app has no `android` folder until it is made:
 `--setup "npm ci && npx expo prebuild --platform android --no-install"`.
 
 ## Good to know
 
-- A pull request from a fork is not built unless you add `--trust-pr`: building runs its
-  code on your Mac, as you. Read it first, or pass ready-made APKs.
-- thennow starts its own hidden emulator. It never touches a phone on the cable or an
-  emulator you have open, and it changes nothing in the emulator it starts from.
-- A run takes about 10 to 20 minutes. Builds and directions are cached, so the next run
-  of the same app is faster.
-- iOS apps work the same way on a Mac with Xcode: `thennow run --pr 123 --platform ios`. It
-  uses its own simulator, named "thennow". You do not need an iPhone. The first run builds
-  the small helper that taps.
+- 🛟 thennow starts its own hidden emulator. It never touches a phone on the cable or an
+  emulator you have open.
+- 🧳 It builds in its own copy of your repository. Your checkout is never changed. A file
+  that is not in git (such as `google-services.json`) has to be copied in with `--setup`.
+- 🍴 A pull request from a fork is not built unless you add `--trust-pr`: building runs
+  its code on your Mac, as you. Read it first.
+- 🐢 On a slow machine, `THENNOW_SLOW=2 thennow run ...` doubles every wait.
+- 🧹 `thennow clean` removes old runs. `thennow clean --all` removes everything it keeps.
+
+iOS app? See [iOS](ios.md). Stuck? See [Troubleshooting](troubleshooting.md).

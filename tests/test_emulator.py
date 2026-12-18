@@ -4,8 +4,12 @@ somebody has open and another tool's emulator are never touched.
 `adb` and `emulator` are small scripts here that write down every command they get."""
 
 import os
+import signal
 import socket
 import stat
+import subprocess
+import sys
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -13,8 +17,9 @@ import pytest
 from journey_core.errors import DeviceError
 from mobile_screen_graph import SetupError
 
+from thennow import cli
 from thennow.device import android
-from thennow.device.android import Emulator, choose, free_port
+from thennow.device.android import ROOM, Emulator, choose, free_port, sweep
 
 # what is attached before the run: the user's phone, and an emulator they have open
 ADB = """#!/bin/sh
@@ -79,6 +84,7 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Bench]:
     monkeypatch.setenv("ANDROID_HOME", str(made.sdk))
     monkeypatch.setattr(android, "BOOT_SECONDS", 3)
     monkeypatch.setattr(android, "free_port", lambda: 5580)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))     # its rooms, and only its
     yield made
     for left in made.up.iterdir():
         left.unlink()
@@ -197,3 +203,90 @@ def test_the_home_screen_is_seen_at_once(bench: Bench, monkeypatch: pytest.Monke
     device.prepare()
     assert waited == []
     assert "settings put global animator_duration_scale 0" in asked
+
+
+# ---- a run that is stopped, or killed --------------------------------------------------------
+def _gone() -> int:
+    """The id of a process that no longer exists."""
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait()
+    return done.pid
+
+
+def _stand_in(*args: str) -> "subprocess.Popen[bytes]":
+    """A process that looks, to `ps`, like what `args` say it is."""
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args],
+                            start_new_session=True)
+
+
+def _room(tmp_path: Path, owner: int, emulator: int) -> Path:
+    room = tmp_path / f"{ROOM}{emulator}"
+    room.mkdir()
+    (room / "owner").write_text(f"{owner} {emulator}\n")
+    (room / "changes.qcow2").write_text("big")
+    return room
+
+
+def test_the_emulator_of_a_run_that_was_killed_is_ended_by_the_next_run(tmp_path: Path) -> None:
+    left = _stand_in("-avd", "Mine", "-read-only", "-no-window")
+    room = _room(tmp_path, _gone(), left.pid)
+    try:
+        assert sweep(tmp_path) == [left.pid]
+        assert left.wait(timeout=10) is not None
+        assert not room.exists()                        # its hundreds of MB go too
+    finally:
+        left.kill()
+
+
+def test_the_emulator_of_a_run_that_is_still_going_is_left_alone(tmp_path: Path) -> None:
+    theirs = _stand_in("-avd", "Mine", "-read-only", "-no-window")
+    room = _room(tmp_path, os.getpid(), theirs.pid)
+    try:
+        assert sweep(tmp_path) == []
+        assert theirs.poll() is None
+        assert room.exists()
+    finally:
+        theirs.kill()
+
+
+def test_a_process_that_only_has_the_old_number_is_not_ended(tmp_path: Path) -> None:
+    """The system gives a dead process's id to a new one."""
+    other = _stand_in("something", "else")
+    _room(tmp_path, _gone(), other.pid)
+    try:
+        assert sweep(tmp_path) == []
+        assert other.poll() is None
+    finally:
+        other.kill()
+
+
+def _told_to_stop() -> None:
+    os.kill(os.getpid(), signal.SIGTERM)
+    signal.pause()
+
+
+def test_a_run_told_to_stop_unwinds_like_ctrl_c() -> None:
+    """A cancelled CI job sends SIGTERM: the run's `finally` blocks shut the emulator down."""
+    before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)
+    try:
+        cli._stop_cleanly()
+        with pytest.raises(KeyboardInterrupt):
+            _told_to_stop()
+    finally:
+        signal.signal(signal.SIGTERM, before[0])
+        signal.signal(signal.SIGHUP, before[1])
+
+
+def test_a_stopped_command_says_so_and_exits_130(monkeypatch: pytest.MonkeyPatch,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    def stopped(_args: object) -> int:
+        raise KeyboardInterrupt
+
+    before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)
+    monkeypatch.setattr(cli, "_command", stopped)
+    try:
+        assert cli.main(["doctor"]) == 130
+    finally:
+        signal.signal(signal.SIGTERM, before[0])
+        signal.signal(signal.SIGHUP, before[1])
+    assert "stopped" in capsys.readouterr().err

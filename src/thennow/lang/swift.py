@@ -8,12 +8,13 @@ View { func withRouter() }`) is read member by member, each matched only as `.wi
 """
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from mobile_screen_graph import scan
 
 from thennow.graph import CodeGraph, Decl
-from thennow.lang import layout
+from thennow.lang import layout, objc
 from thennow.lang.layout import Head, Text
 
 EXTS = (".swift",)
@@ -42,7 +43,8 @@ def parse(line: str, index: int) -> Head | None:
 
 
 def read(root: Path, graph: CodeGraph) -> None:
-    """Add the Swift under `root` to `graph`: its declarations, then the uses."""
+    """Add the Swift under `root` to `graph`, and the Objective-C next to it (objc.py): the
+    declarations, then the uses."""
     texts = [layout.read(p, root) for p in scan.source_files(root, EXTS)]
     tops = {t.rel: layout.until_next(t, layout.heads(t, 0, 0, len(t.lines) - 1, parse),
                                      len(t.lines) - 1) for t in texts}
@@ -52,7 +54,11 @@ def read(root: Path, graph: CodeGraph) -> None:
                 for head, _, _ in found if head.keyword in _TYPES}
     declared |= {inner.name for found in nested.values()
                  for _, _, _, inners in found for inner, _, _ in inners}
+    # the app's own types that draw: an extension of one is code that draws too
+    draws = {head.name.rpartition(".")[2] for found in tops.values() for head, _, _ in found
+             if head.keyword in _TYPES and _DRAWS.search(head.rest.partition("{")[0])}
     members: set[Decl] = set()
+    parts: set[Decl] = set()                 # extensions of the app's own types
     for t in texts:
         for head, start, end, inners in nested[t.rel]:
             owner, _, name = head.name.rpartition(".")
@@ -60,19 +66,31 @@ def read(root: Path, graph: CodeGraph) -> None:
                 for inner, first, last in _inside(t, head, end, _MEMBERS):
                     members.add(_decl(t, inner, first, last, name))
                 continue
-            graph.add(_decl(t, Head(head.index, head.keyword, name, head.mods, head.rest),
-                            start, end, owner))
+            decl = _decl(t, Head(head.index, head.keyword, name, head.mods, head.rest),
+                         start, end, owner)
+            if head.keyword == "extension":
+                decl = replace(decl, ui=decl.ui or name in draws, type=True)
+                parts.add(decl)
+            graph.add(decl)
             for inner, first, last in inners:
                 graph.add(_decl(t, inner, first, last, name))
     for member in members:
         graph.add(member)
+    objc_texts, objc_parts = objc.declare(root, graph)
+    parts |= objc_parts
     graph.seal()
     by_name: dict[str, list[Decl]] = {}
     for found_decls in graph.decls.values():
         for d in found_decls:
-            by_name.setdefault(d.name, []).append(d)
+            if d not in parts:
+                by_name.setdefault(d.name, []).append(d)
+    for part in parts:
+        for whole in by_name.get(part.name, ()):
+            if whole.type and whole.owner == part.owner:
+                graph.link(whole, whole.line, part)
     for t in texts:
         _link(t, graph, by_name, members)
+    objc.link(objc_texts, graph, by_name)
 
 
 def _inside(text: Text, outer: Head, end: int,

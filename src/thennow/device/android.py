@@ -144,11 +144,12 @@ class Emulator:
         if exe is None:
             raise SetupError("the Android emulator was not found: install it with the SDK "
                              "manager, or set ANDROID_HOME")
+        sweep()
         port = free_port()
         serial = f"emulator-{port}"
         # a read-only emulator keeps its changes in temporary files, hundreds of MB that one
         # that is killed leaves behind: in a folder of this run they go with it
-        self._room = Path(tempfile.mkdtemp(prefix="thennow-emulator-"))
+        self._room = Path(tempfile.mkdtemp(prefix=ROOM))
         with (self._room / "said.txt").open("wb") as said:
             self._process = subprocess.Popen(
                 [exe, "-avd", self.avd, "-port", str(port), "-read-only", "-no-window",
@@ -156,6 +157,8 @@ class Emulator:
                  "-netspeed", "full", *_GPU],
                 stdout=said, stderr=subprocess.STDOUT, start_new_session=True,
                 env=os.environ | {"ANDROID_TMP": str(self._room)})
+        # who started it: a later run ends an emulator whose run is gone (`sweep`)
+        (self._room / "owner").write_text(f"{os.getpid()} {self._process.pid}\n")
         deadline = self._clock() + BOOT_SECONDS
         while self._clock() < deadline:
             if self._process.poll() is not None:
@@ -191,7 +194,7 @@ class Emulator:
             self._sleep(1)
         raise DeviceError(f"{self.serial} did not finish booting in {BOOT_SECONDS} s")
 
-    # ---- the same start for both builds (R16) -------------------------------------------
+    # ---- the same start for both builds --------------------------------------------------
     def prepare(self) -> None:
         """Animations off, screen awake and unlocked, a fixed clean status bar, no error
         dialogs, and the home screen in front (a cold boot is busy for a while)."""
@@ -337,6 +340,55 @@ class Emulator:
 
     def _shell(self, command: str, timeout: float = 30) -> str:
         return self._adb("shell", command, timeout=timeout)
+
+
+ROOM = "thennow-emulator-"
+
+
+def sweep(temp: Path | None = None) -> list[int]:
+    """End the emulators of runs that are gone. A run that is killed outright (kill -9, a
+    closed laptop lid, a CI job that timed out) cannot stop its emulator, which would then
+    hold memory and a port until the machine restarts. Each emulator's folder says which
+    run started it: when that run no longer exists, its emulator and its folder go.
+    Returns the emulators ended."""
+    ended = []
+    for room in sorted((temp or Path(tempfile.gettempdir())).glob(f"{ROOM}*")):
+        try:
+            owner, emulator = (int(n) for n in (room / "owner").read_text().split())
+        except (OSError, ValueError):
+            continue                      # not started yet, or not ours to judge
+        if _alive(owner):
+            continue
+        if _alive(emulator) and _is_emulator(emulator):
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(emulator, sig)
+                for _ in range(20):
+                    if not _alive(emulator):
+                        break
+                    time.sleep(0.25)
+            ended.append(emulator)
+        shutil.rmtree(room, ignore_errors=True)
+    return ended
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _is_emulator(pid: int) -> bool:
+    """A process id is given to a new process once its old one is gone: only a process
+    that still looks like the emulator thennow starts is ended."""
+    # -ww: the whole command line, which Linux otherwise cuts at the width of a screen
+    said = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True,
+                          text=True, check=False).stdout
+    return "-read-only" in said and "-no-window" in said
 
 
 def choose(names: list[str], wanted: str, running: set[str]) -> str:

@@ -9,12 +9,15 @@ from journey_core.errors import ConfigError
 from journey_core.screen import Element, Observation
 from mobile_screen_graph import SetupError
 
-from thennow import apps, run
+from thennow import apps, builds, journeys, run, session, verdict, videos, ways
 from thennow import slow as waits
 from thennow.build import flutter, gradle, rn, xcode
 from thennow.device import ios
+from thennow.options import Options
 from thennow.reach import Runner, loading
-from thennow.run import Recorder, Run
+from thennow.run import Recorder
+from thennow.session import Session
+from thennow.verdict import Run
 from thennow.workspace import Workspace
 
 
@@ -24,9 +27,11 @@ def sdk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def test_the_recorder_never_asks_which_platform_or_toolkit_it_has() -> None:
-    source = Path(run.__file__).read_text(encoding="utf-8")
-    code = re.sub(r'""".*?"""|#[^\n]*', "", source, flags=re.DOTALL)
-    assert re.findall(r"(?i)\b(?:ios|android|flutter|react.?native|gradle|xcode)\b", code) == []
+    for module in (run, session, ways, builds, journeys, videos, verdict):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        code = re.sub(r'""".*?"""|#[^\n]*', "", source, flags=re.DOTALL)
+        named = re.findall(r"(?i)\b(?:ios|android|flutter|react.?native|gradle|xcode)\b", code)
+        assert named == [], module.__name__
 
 
 @pytest.mark.parametrize(("platform", "framework", "kind"), [
@@ -109,7 +114,8 @@ class FakeKind(apps.Kind):
 
 
 def recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setup: str = "") -> Recorder:
-    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None, setup=setup)
+    rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None,
+                   options=Options(setup=setup))
 
     def checkout(commit: str) -> Path:
         rec.ws.src.mkdir(parents=True, exist_ok=True)
@@ -125,12 +131,12 @@ def test_both_versions_are_built_once_and_then_kept(tmp_path: Path,
     rec = recorder(tmp_path, monkeypatch, setup='echo "$WHO" >> ran')
     run_ = Run("r", "/app", "base", "head", "x", "y")
     kind = FakeKind()
-    paths = rec._build(run_, kind, "", tmp_path)
+    paths = rec.builds.get(run_, kind, "", tmp_path)
     assert [p.read_text() for p in paths] == ["base finished", "head finished"]
     assert (run_.app, run_.variant) == ("pkg", "debug")
     assert (rec.ws.src / "ran").read_text() == "kind\nkind\n"       # setup, with the kind's env
     rec.ws.checkout("other")                                       # another run used the copy
-    assert rec._build(run_, kind, "", tmp_path) == paths
+    assert rec.builds.get(run_, kind, "", tmp_path) == paths
     assert kind.built == ["base", "head"]                          # nothing built again
     assert (rec.ws.src / "ran").read_text() == "kind\nkind\n"       # nor set up
     # the explorer reads words from the copy, so it must hold head even when all was kept
@@ -142,10 +148,10 @@ def test_a_build_whose_last_step_failed_is_not_kept(tmp_path: Path,
     rec = recorder(tmp_path, monkeypatch)
     run_ = Run("r", "/app", "base", "head", "x", "y")
     with pytest.raises(SetupError, match="no bundle"):
-        rec._build(run_, FakeKind(finish_fails=True), "", tmp_path, ("base",))
+        rec.builds.get(run_, FakeKind(finish_fails=True), "", tmp_path, ("base",))
     assert rec.ws.cached("base", "fake") is None
     kind = FakeKind()
-    rec._build(run_, kind, "", tmp_path, ("base",))
+    rec.builds.get(run_, kind, "", tmp_path, ("base",))
     assert kind.built == ["base"]
 
 
@@ -209,10 +215,11 @@ def test_the_start_is_measured_on_a_fresh_launch(tmp_path: Path) -> None:
     did: list[str] = []
     device = type("D", (), {"fresh": lambda _s, app: did.append(f"fresh {app}"),
                             "launch": lambda _s, app: did.append(f"launch {app}")})()
-    for slow, seconds in ((True, run.BOOT_SECONDS), (False, 0.0)):
+    for slow, seconds in ((True, session.BOOT_SECONDS), (False, 0.0)):
         runner = type("R", (), {"starts_slowly": lambda _s, _limit, slow=slow: slow})()
-        rec = Recorder(tmp_path / "home", tmp_path, log=lambda _m: None)
-        assert rec._boot(device, runner, "pkg") == seconds
+        here = Session(device, "pkg", tmp_path, lambda _m: None, runner=runner)
+        here.find_boot()
+        assert here.boot == seconds
     assert did == ["fresh pkg", "launch pkg"] * 2
 
 
@@ -283,12 +290,14 @@ def test_a_named_module_variant_or_scheme_is_built_instead_of_a_guess(
 
 
 def test_another_variant_is_kept_apart_from_the_guessed_one(tmp_path: Path) -> None:
-    plain = Recorder(tmp_path / "h", tmp_path)
-    named = Recorder(tmp_path / "h", tmp_path, choice=apps.Choice(variant="prodDebug"))
-    assert plain.build_tag == ""
-    assert named.build_tag
-    assert named.build_tag != Recorder(tmp_path / "h", tmp_path,
-                                       choice=apps.Choice(scheme="prodDebug")).build_tag
+    plain = Options()
+    named = Options(choice=apps.Choice(variant="prodDebug"))
+    assert plain.build_tag() == ""
+    assert named.build_tag()
+    assert named.build_tag() != Options(choice=apps.Choice(scheme="prodDebug")).build_tag()
+    # a repository may hold two apps, and a setup command changes what is built
+    assert plain.build_tag("apps/one") != plain.build_tag("apps/two")
+    assert Options(setup="make gen").build_tag()
 
 
 @pytest.mark.parametrize(("cls", "text", "busy"), [
