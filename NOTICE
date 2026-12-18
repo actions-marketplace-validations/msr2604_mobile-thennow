@@ -15,5 +15,9 @@ Android, Ice Cubes, Bluesky, wger, Wikipedia for Android, Kickstarter for iOS an
 Those projects belong to their own authors and are under their own licenses. No code from
 them is included here.
 
+The GitHub Action in action.yml downloads Claude Code (@anthropic-ai/claude-code) from npm
+while it runs. Claude Code is made by Anthropic, is not part of this product, and is used
+under Anthropic's own terms, not under the Apache License.
+
 App names are the trademarks of their owners. mobile-thennow is not affiliated with or
 endorsed by the makers of the apps it is tested on.
