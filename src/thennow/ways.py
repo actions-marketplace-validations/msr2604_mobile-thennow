@@ -95,7 +95,8 @@ class Ways:
                  + f", up to {moves} moves")
         if self.llm is None:
             self.llm = self._model()
-        found = Explorer(self.llm, session.runner, self.budget).find(goal, start, moves)
+        found = Explorer(self.llm, session.runner, self.budget, session.app).find(
+            goal, start, moves)
         self.calls += found.calls
         if found.steps is not None:
             found.steps = [*lead, *found.steps]

@@ -12,6 +12,8 @@ pipx install mobile-thennow      # or: uv tool install mobile-thennow
 thennow setup
 ```
 
+(Or straight from the source: `pipx install git+https://github.com/msr2604/mobile-thennow`.)
+
 `thennow setup` shows what it will install, and asks first:
 
 - ffmpeg, the GitHub CLI and a JDK 17 (with Homebrew)

@@ -22,6 +22,8 @@ GAP = 1                     # blocks: boxes closer than this join
 MIN_SHARE = 0.0001          # of the screen: a box with fewer differing pixels is noise
 NOISY = 0.5                 # of the screen: a mask larger than this cannot be judged
 FAINT_STEP = 8              # a channel difference from here on is faint, below it nothing
+CURSOR_WIDE = 8             # pixels: a text cursor is an upright line no wider than this
+CURSOR_TALL = 160           # ... and no taller than this
 FAINT_FILL = 0.9            # of a block: this much of it faint, and the block differs
 
 
@@ -117,7 +119,7 @@ def boxes(g: Grid, skip_top: float = 0.0, ignore: frozenset[int] | set[int] = fr
     found: list[tuple[int, Box]] = []
     for group in _groups(hot, g.cols):
         pixels = sum(g.pixels(i) for i in group)
-        if pixels < least:
+        if pixels < least or _cursor(g, group, pixels):
             continue
         xs = [i % g.cols for i in group]
         ys = [i // g.cols for i in group]
@@ -125,6 +127,19 @@ def boxes(g: Grid, skip_top: float = 0.0, ignore: frozenset[int] | set[int] = fr
                min((max(ys) + 1) * BLOCK, g.height))
         found.append((pixels, box))
     return [b for _, b in _merge(found)]
+
+
+def _cursor(g: Grid, group: set[int], pixels: int) -> bool:
+    """Is this difference a text cursor that blinked: a thin upright line, taller than one
+    block and a few pixels wide? It shows in one screenshot and not in the next whatever
+    the app does, on every screen with a text field in focus."""
+    if len({i % g.cols for i in group}) > 2:
+        return False
+    rows: dict[int, int] = {}
+    for i in group:
+        rows[i // g.cols] = rows.get(i // g.cols, 0) + g.pixels(i)
+    return (2 <= len(rows) <= CURSOR_TALL // BLOCK and pixels <= CURSOR_WIDE * CURSOR_TALL
+            and all(n <= CURSOR_WIDE * BLOCK for n in rows.values()))
 
 
 def share(blocks: set[int], g: Grid) -> float:

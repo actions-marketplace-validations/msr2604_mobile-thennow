@@ -385,10 +385,11 @@ def listing(obs: Observation) -> str:
 
 
 class Explorer:
-    def __init__(self, llm: LLM, runner: Runner, budget: list[int]) -> None:
+    def __init__(self, llm: LLM, runner: Runner, budget: list[int], app: str = "") -> None:
         self.llm = llm
         self.runner = runner
         self.budget = budget                    # model calls left in this run, shared
+        self.app = app                          # its id, to tell when it is not on screen
 
     def find(self, goal: Goal, start: Callable[[], None], moves: int = MAX_STEPS) -> Found:
         """Look for `goal` from where `start` leaves the app, in at most `moves` moves."""
@@ -409,6 +410,14 @@ class Explorer:
                 return gave("the run's model budget is used up")
             self.runner.settle()
             obs = self.runner.phone.observe(screenshot=True)
+            if self.app and away(obs, self.app):
+                # the app closed, or a move left it. The model is never asked about the
+                # home screen: a tap on an icon there would be saved as part of the way
+                tried.append({"left": away(obs, self.app), "after": len(steps)})
+                start()
+                steps.clear()
+                taken += 1
+                continue
             so_far = "\n".join(f"{n}. {s.says()}" for n, s in enumerate(steps, 1)) or "none"
             request = Request(system=_SYSTEM, prefix=describe(goal),
                               prompt=f"Moves so far:\n{so_far}\n{self._note(stuck, waits)}\n"

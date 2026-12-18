@@ -478,3 +478,19 @@ def test_an_app_that_closes_only_after_the_change_is_a_finding(tmp_path: Path) -
     recorded(tmp_path, Closing("head.apk"), start)
     assert start.status == CHANGED
     assert "worked on base failed on head: at launch: the app is not on screen" in start.detail
+
+
+def test_the_device_is_asked_for_its_driver_only_once_an_app_is_on_it(tmp_path: Path) -> None:
+    """A simulator has nothing to drive before the first install."""
+    class Bare(Device):
+        @property
+        def phone(self) -> "Bare":                                  # type: ignore[override]
+            if not self.build:
+                raise DeviceError("no app is installed yet, so there is nothing to drive")
+            return self
+
+        @phone.setter
+        def phone(self, _value: object) -> None: ...
+
+    run, _ = recorded(tmp_path, Bare(), *two())
+    assert [j.status for j in run.journeys] == [SAME, SAME]

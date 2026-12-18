@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from journey_core.errors import ConfigError, DeviceError
+from journey_core.llm import Request
 from journey_core.screen import Element, Observation
 from journey_core.testing import FakeLLM
 
@@ -779,3 +780,41 @@ def test_the_system_saying_the_app_stopped_is_not_the_app() -> None:
 ])
 def test_what_counts_as_still_loading(element: Element, busy: bool) -> None:
     assert loading(_look("app", element)) is busy
+
+
+def test_the_explorer_never_acts_on_the_home_screen() -> None:
+    """When the app closes during a search, it is started again. A tap on its icon would
+    be saved as part of the way to the screen."""
+    phone = FakePhone()
+    looks = iter(["launcher", "app", "app"])
+    real = phone.observe
+
+    def observe(screenshot: bool = True) -> Observation:
+        seen = real(screenshot)
+        if not screenshot:
+            return seen
+        front = next(looks, "app")
+        if front == "launcher":
+            icon = Element(0, "android.widget.TextView", text="Predicted app: Acme",
+                           clickable=True, bounds=(0, 0, 90, 90))
+            return Observation(b"home", (icon,), "com.android.launcher3", (1080, 2400))
+        return seen
+
+    phone.observe = observe  # type: ignore[method-assign]
+    asked: list[Request] = []
+
+    def answer(request: Request) -> dict[str, object]:
+        asked.append(request)
+        return {"move": "done", "element": -1, "needs_sign_in": False, "reason": "here"}
+
+    starts: list[int] = []
+    clock = Clock()
+    quiet = Runner(phone, sleep=clock.sleep, clock=clock)
+    quiet.settle = lambda *_a, **_k: b""                    # type: ignore[method-assign]
+    found = Explorer(FakeLLM(answer), quiet, [40], "app").find(
+        Goal("Saved"), lambda: starts.append(1), moves=4)
+    assert found.steps == []
+    assert len(starts) == 2                                 # the first start, and once more
+    assert len(asked) == 1
+    assert "Predicted app" not in asked[0].prompt           # the home screen was never shown
+    assert found.tried[0]["left"].startswith("the app is not on screen")

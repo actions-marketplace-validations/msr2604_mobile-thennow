@@ -201,3 +201,15 @@ def test_faint_pixels_here_and_there_are_not_a_change() -> None:
 def test_a_small_badge_is_a_change() -> None:
     g = regions.grid(png(), png((300, 40, 308, 48, RED)))      # 64 pixels of 204 800
     assert len(regions.boxes(g)) == 1
+
+
+def test_a_blinking_text_cursor_is_not_a_change() -> None:
+    """A thin upright line that is there in one screenshot and gone in the next, on every
+    screen with a text field in focus."""
+    cursor = (100, 100, 104, 160, GREY)                    # 4 wide, 60 tall, over two columns
+    assert regions.boxes(regions.grid(png(), png(cursor))) == []
+    straddling = (110, 100, 115, 164, GREY)                # across a block's edge
+    assert regions.boxes(regions.grid(png(), png(straddling))) == []
+    # what is wider, or not upright, is a change
+    assert len(regions.boxes(regions.grid(png(), png((100, 100, 126, 126, RED))))) == 1
+    assert len(regions.boxes(regions.grid(png(), png((40, 300, 280, 302, GREY))))) == 1

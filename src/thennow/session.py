@@ -39,12 +39,20 @@ class Session:
                  runner: Runner | None = None, strings: dict[str, str] | None = None) -> None:
         self.device, self.app, self.folder, self.log = device, app, folder, log
         self.code = code
-        self.runner = runner or Runner(device.phone,
-                                       opener=lambda url: device.open_url(url, app))
+        self._runner = runner
         self._strings = strings
         self.boot = 0.0           # seconds a recording gives the app to pass its launch screen
         self.lost = 0             # things the device failed on, in a row
         self.trouble = ""         # what it said the last time
+
+    @property
+    def runner(self) -> Runner:
+        """What looks at the screen and taps. Made when first used, which is after the
+        first install: a simulator has nothing to drive before an app is on it."""
+        if self._runner is None:
+            self._runner = Runner(self.device.phone,
+                                  opener=lambda url: self.device.open_url(url, self.app))
+        return self._runner
 
     @property
     def strings(self) -> dict[str, str]:
