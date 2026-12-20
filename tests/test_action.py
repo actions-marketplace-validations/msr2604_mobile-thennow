@@ -33,7 +33,7 @@ class Runner:
                     "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "EVENT": "pull_request",
                     "HEAD_REPO": "me/app", "PR": "7", "POST": "true", "BASE_APK": "",
                     "HEAD_APK": "", "HAS_CLAUDE": "true", "SETUP": "",
-                    "BUILD_ARGS": "", "SUBDIR": "",
+                    "BUILD_ARGS": "", "SUBDIR": "", "SCHEME": "", "PLATFORM": "android",
                     "CONTROLS": "2", "FAIL": "true", "JAVA": "17",
                     "JAVA_HOME": "/jdk/25", "JAVA_HOME_17_X64": "/jdk/17",
                     "JAVA_HOME_21_X64": "/jdk/21"}
@@ -57,8 +57,12 @@ def runner(tmp_path: Path) -> Runner:
 
 # ---- what is refused, and who may post ---------------------------------------------------------
 @pytest.mark.parametrize(("env", "said"), [
-    ({"RUNNER_OS": "macOS"}, "Linux runners"),
-    ({"RUNNER_ARCH": "ARM64"}, "64-bit Intel"),
+    ({"RUNNER_OS": "macOS"}, "macos-latest"),               # an Intel Mac
+    ({"RUNNER_ARCH": "ARM64"}, "ubuntu-latest"),            # an Arm Linux machine
+    ({"RUNNER_OS": "Windows"}, "ubuntu-latest"),
+    ({"RUNNER_OS": "macOS", "RUNNER_ARCH": "ARM64", "XCODE": "no"}, "no Xcode"),
+    ({"RUNNER_OS": "macOS", "RUNNER_ARCH": "ARM64", "BASE_APK": "a.apk", "HEAD_APK": "b.apk",
+      "XCODE": "yes"}, "base-apk and head-apk are for Android"),
     ({"PR": ""}, "pull_request events"),
     ({"BASE_APK": "a.apk"}, "both base-apk and head-apk"),
     ({"HEAD_APK": "a.apk"}, "both base-apk and head-apk"),
@@ -69,6 +73,11 @@ def runner(tmp_path: Path) -> Runner:
 ])
 def test_what_cannot_work_is_refused_before_anything_runs(runner: Runner, env: dict[str, str],
                                                           said: str) -> None:
+    xcode = env.pop("XCODE", "")
+    if xcode == "yes":
+        runner.tool("xcodebuild", "true")
+    if xcode == "no":                       # this Mac's own /usr/bin/xcodebuild is out of reach
+        env["PATH"] = f"{runner.tools}:/bin"
     done = runner.run("Check the runner", **env)
     assert done.returncode == 1
     assert done.stdout.startswith("::error::")
@@ -87,7 +96,7 @@ def test_a_fork_is_recorded_but_not_posted(runner: Runner, env: dict[str, str],
                                            post: str) -> None:
     done = runner.run("Check the runner", **env)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert runner.output.read_text() == f"post={post}\n"
+    assert runner.output.read_text() == f"post={post}\nplatform=android\n"
 
 
 def test_an_empty_token_is_said_and_stops_nothing(runner: Runner) -> None:
@@ -122,6 +131,16 @@ def test_room_is_made_only_when_short_and_only_on_githubs_machine(runner: Runner
     assert gone("self-hosted", 9) == []                    # somebody's own machine
     assert gone("github-hosted", 60) == []                 # room enough
     assert gone("github-hosted", 9) == folders[1:3]        # 9, 19, 29: and no more
+
+
+@pytest.mark.parametrize(("os_", "arch", "platform"), [
+    ("Linux", "X64", "android"), ("macOS", "ARM64", "ios")])
+def test_the_machine_picks_the_platform(runner: Runner, os_: str, arch: str,
+                                        platform: str) -> None:
+    runner.tool("xcodebuild", "true")
+    done = runner.run("Check the runner", RUNNER_OS=os_, RUNNER_ARCH=arch)
+    assert done.returncode == 0, done.stdout
+    assert f"platform={platform}" in runner.output.read_text().splitlines()
 
 
 # ---- the run ----------------------------------------------------------------------
@@ -189,6 +208,13 @@ def test_the_jobs_end_is_thennows(runner: Runner, code: int, result: str, says: 
     assert output == f"result={says}"
 
 
+def test_ios_gets_its_scheme_and_no_jdk(runner: Runner) -> None:
+    _, args, _, _ = recorded(runner, 0, "changed", PLATFORM="ios", SCHEME="Hello", JAVA="19")
+    assert args[4:6] == ["--platform", "ios"]
+    assert args[args.index("--scheme") + 1] == "Hello"
+    assert (runner.temp / "java").read_text().strip() == "/jdk/25"   # not looked at
+
+
 # ---- the token ----------------------------------------------------------------------
 def test_the_token_reaches_claude_code_and_no_one_else(runner: Runner) -> None:
     runner.tool("claude", 'echo "$CLAUDE_CODE_OAUTH_TOKEN|$*"',
@@ -217,7 +243,7 @@ def test_no_input_is_pasted_into_a_script() -> None:
 def test_every_option_is_in_the_guide() -> None:
     guide = (Path(__file__).parent.parent / "docs/use/github-actions.md").read_text("utf-8")
     inputs = re.findall(r"^  ([a-z-]+):$", ACTION.split("inputs:")[1].split("outputs:")[0], re.M)
-    assert len(inputs) == 11
+    assert len(inputs) == 12
     for name in inputs:
         assert f"`{name}`" in guide, name
 

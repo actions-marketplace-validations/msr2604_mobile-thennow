@@ -1,5 +1,5 @@
 name: thennow
-description: Before and after videos of the Android screens a pull request changes, in one PR comment
+description: Before and after videos of the Android and iOS screens a pull request changes, in one PR comment
 author: msr2604
 branding:
   icon: film
@@ -8,11 +8,11 @@ branding:
 inputs:
   base-apk:
     description: >-
-      The base app, already built by an earlier step (with head-apk). Then thennow builds
+      Android: the base app, already built by an earlier step (with head-apk). Then thennow builds
       nothing, so no JDK or build setup is needed. Leave empty to let thennow build both.
     default: ""
   head-apk:
-    description: The pull request's app, already built by an earlier step (with base-apk).
+    description: "Android: the pull request's app, already built by an earlier step (with base-apk)."
     default: ""
   setup:
     description: >-
@@ -24,11 +24,14 @@ inputs:
     default: ""
   java-version:
     description: >-
-      When thennow builds, the JDK to build with, one the machine has (8, 11, 17, 21 or 25).
+      Android, when thennow builds: the JDK to build with, one the machine has (8, 11, 17, 21 or 25).
       Empty: the job's own JAVA_HOME, for example from an earlier actions/setup-java.
     default: "17"
   subdir:
     description: Where the app sits in the repository, if not at the top.
+    default: ""
+  scheme:
+    description: "iOS: the Xcode scheme to build. Empty: guessed from the project."
     default: ""
   claude-token:
     description: >-
@@ -70,8 +73,17 @@ runs:
         HAS_CLAUDE: ${{ inputs.claude-token != '' }}
       run: |
         stop() { echo "::error::$1"; exit 1; }
-        [ "$RUNNER_OS" = "Linux" ] && [ "$RUNNER_ARCH" = "X64" ] ||
-          stop "thennow's action runs Android on 64-bit Intel Linux runners (runs-on: ubuntu-latest)"
+        # the machine decides the platform: Android's emulator needs Linux with KVM, the iOS
+        # Simulator needs a Mac with Xcode
+        if [ "$RUNNER_OS" = "Linux" ] && [ "$RUNNER_ARCH" = "X64" ]; then
+          platform=android
+        elif [ "$RUNNER_OS" = "macOS" ] && [ "$RUNNER_ARCH" = "ARM64" ]; then
+          platform=ios
+          command -v xcodebuild > /dev/null || stop "this Mac has no Xcode"
+          [ -z "$BASE_APK$HEAD_APK" ] || stop "base-apk and head-apk are for Android: on a Mac thennow builds the iOS app itself"
+        else
+          stop "thennow's action records Android on runs-on: ubuntu-latest and iOS on runs-on: macos-latest"
+        fi
         [ -n "$PR" ] || stop "thennow's action runs on pull_request events"
         if [ -n "$BASE_APK$HEAD_APK" ]; then
           [ -n "$BASE_APK" ] && [ -n "$HEAD_APK" ] || stop "give both base-apk and head-apk, or neither"
@@ -93,10 +105,12 @@ runs:
           echo "::warning::claude-token is empty (no such secret, or one saved without a value): Claude cannot read this change, and only the first screen and screens with saved directions are reached"
         fi
         echo "post=$POST" >> "$GITHUB_OUTPUT"
+        echo "platform=$platform" >> "$GITHUB_OUTPUT"
 
     # The emulator starts only with 7.4 GB free, and two builds need room too. GitHub's machine
     # has about 9 GB left of 72: the rest is tools for every kind of project.
     - name: Make room on GitHub's machine
+      if: steps.check.outputs.platform == 'android'
       shell: bash
       run: |
         left() { df -Pk / | awk 'END { print int($4 / 1048576) }'; }
@@ -129,6 +143,7 @@ runs:
         "${pip[@]}" --no-deps --no-build-isolation "$GITHUB_ACTION_PATH"
 
     - name: Let the emulator use hardware speed-up (KVM)
+      if: steps.check.outputs.platform == 'android'
       shell: bash
       run: |
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -138,7 +153,13 @@ runs:
 
     - name: Install ffmpeg
       shell: bash
-      run: command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      run: |
+        command -v ffmpeg > /dev/null && exit 0
+        if [ "$RUNNER_OS" = "macOS" ]; then brew install --quiet ffmpeg
+        else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; fi
 
     # GitHub keeps a pull request's cache to itself: this helps its next push, not other
     # pull requests
@@ -150,6 +171,7 @@ runs:
         restore-keys: thennow-${{ github.event.pull_request.number }}-
 
     - name: Prepare the emulator
+      if: steps.check.outputs.platform == 'android'
       shell: bash
       run: |
         echo "::group::thennow setup"
@@ -194,6 +216,8 @@ runs:
         SETUP: ${{ inputs.setup }}
         BUILD_ARGS: ${{ inputs.build-args }}
         SUBDIR: ${{ inputs.subdir }}
+        SCHEME: ${{ inputs.scheme }}
+        PLATFORM: ${{ steps.check.outputs.platform }}
         JAVA: ${{ inputs.java-version }}
         PYTHONUNBUFFERED: "1"
         CONTROLS: ${{ inputs.controls }}
@@ -201,7 +225,7 @@ runs:
         FAIL: ${{ inputs.fail-on-alarm }}
       run: |
         if [ -x "$RUNNER_TEMP/thennow-claude" ]; then export JOURNEY_CLAUDE="$RUNNER_TEMP/thennow-claude"; fi
-        if [ -z "$BASE_APK" ] && [ -n "$JAVA" ]; then
+        if [ "$PLATFORM" = "android" ] && [ -z "$BASE_APK" ] && [ -n "$JAVA" ]; then
           # the machine's default JDK moves on with time: name the one to build with
           jdk="JAVA_HOME_${JAVA}_X64"
           if [ -z "${!jdk:-}" ]; then
@@ -211,10 +235,11 @@ runs:
         fi
         # a fork's code runs here on GitHub's throwaway machine, with no secrets on pull_request
         # (pull_request_target was refused above unless APKs are given)
-        args=(run --pr "$PR" --trust-pr --platform android --controls "$CONTROLS" --json "$RUNNER_TEMP/thennow.json")
+        args=(run --pr "$PR" --trust-pr --platform "$PLATFORM" --controls "$CONTROLS" --json "$RUNNER_TEMP/thennow.json")
         if [ -n "$BASE_APK" ]; then args+=(--base-apk "$BASE_APK" --head-apk "$HEAD_APK"); fi
         if [ -n "$SETUP" ]; then args+=(--setup "$SETUP"); fi
         if [ -n "$SUBDIR" ]; then args+=(--subdir "$SUBDIR"); fi
+        if [ -n "$SCHEME" ]; then args+=(--scheme "$SCHEME"); fi
         while IFS= read -r a; do if [ -n "$a" ]; then args+=("--build-arg=$a"); fi; done <<< "$BUILD_ARGS"
         if [ "$POST" = "true" ]; then args+=(--keep); else args+=(--no-post); fi
         if [ "$FAIL" = "true" ]; then args+=(--fail-on-alarm); fi

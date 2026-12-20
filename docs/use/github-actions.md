@@ -1,14 +1,15 @@
 # thennow on GitHub Actions
 
 Every pull request gets one comment with before and after pictures of the screens it
-changes. Android apps, on GitHub's own Linux machines. Nothing to install.
+changes. Android apps on GitHub's Linux machines, iOS apps on GitHub's Mac machines.
+Nothing to install.
 
 ```mermaid
 sequenceDiagram
     participant PR as 📝 Pull request
     participant T as 🎬 thennow (GitHub Actions)
     participant C as 🤖 Claude
-    participant E as 📱 Emulator
+    participant E as 📱 Emulator or Simulator
     PR->>T: opened or updated
     T->>C: which screens does this change touch?
     C-->>T: the screens, and the taps to reach them
@@ -43,7 +44,10 @@ jobs:
           claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-thennow builds both versions of the app itself (Gradle, Flutter or React Native).
+thennow builds both versions of the app itself (Gradle, Xcode, Flutter or React Native).
+
+**For an iOS app**, change one line: `runs-on: macos-latest`. The machine decides: Linux
+records Android, a Mac records iOS. An app with both can have one job of each.
 
 ## 2. The Claude token
 
@@ -96,6 +100,9 @@ clean copy of the repository, so put the file there with `setup`:
 
 **The app is in a subfolder:** `subdir: apps/mobile`.
 
+**iOS: the wrong scheme is built.** Name it: `scheme: MyApp`. **iOS: CocoaPods or a code
+generator** runs as `setup`, for example `setup: pod install`.
+
 **You already build the app in CI.** Pass the two APKs and thennow builds nothing. The base
 APK is the app as it was where the pull request's branch left the base branch.
 
@@ -119,7 +126,8 @@ Claude and without a comment. The report is kept as an artifact.
 ## What it costs
 
 - **GitHub minutes.** Public repositories: free. Private: your monthly free minutes, then
-  about 1 cent a minute.
+  about 1 cent a minute on Linux. A Mac minute costs about 10 times more and uses up the
+  free minutes 10 times faster.
 - **Time.** About 2 minutes to set up, two builds of your app, then about 3 minutes a
   screen. The tiny example app took 8 minutes. The next push to the same pull request is
   faster: its base build and the taps it learned are kept.
@@ -131,11 +139,12 @@ Claude and without a comment. The report is kept as an artifact.
 | Input | Default | What it does |
 |---|---|---|
 | `claude-token` | empty | lets Claude read the change and find screens |
-| `base-apk`, `head-apk` | empty | APKs built by an earlier step; then nothing is built |
+| `base-apk`, `head-apk` | empty | Android: APKs built by an earlier step; then nothing is built |
 | `setup` | empty | a command that prepares thennow's clean copy for building |
 | `build-args` | empty | more build arguments, one per line |
-| `java-version` | `17` | the JDK to build with; empty: the job's own `JAVA_HOME` |
+| `java-version` | `17` | Android: the JDK to build with; empty: the job's own `JAVA_HOME` |
 | `subdir` | empty | where the app sits, if not at the top |
+| `scheme` | guessed | iOS: the Xcode scheme to build |
 | `controls` | `2` | screens the pull request should not touch, replayed as an alarm |
 | `fail-on-alarm` | `true` | fail the job when one of those screens changed |
 | `post` | `true` | post the comment; `false` keeps the report as an artifact only |
@@ -155,7 +164,8 @@ The full report is kept as the `thennow-report-<job>` artifact for 7 days.
   Azure's). If a later step of the same job needs one of them, put it in its own job.
 - **What the Action installs is locked.** thennow's own packages and Claude Code are
   installed as exact versions, each checked against its checksum.
-- **A cancelled job cleans up.** thennow shuts its emulator down when the job is stopped.
+- **A cancelled job cleans up.** thennow shuts its emulator or simulator down when the job
+  is stopped.
 - **The videos** live on a `thennow-media` branch of your repository: the last run of
   each pull request.
 - **Monorepo.** With `subdir`, a change outside the app's folder is reported as "could not
