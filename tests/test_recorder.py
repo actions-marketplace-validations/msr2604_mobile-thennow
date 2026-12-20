@@ -19,11 +19,13 @@ from thennow.build import xcode
 from thennow.device import ios
 from thennow.journeys import openers_first
 from thennow.reach import (
+    BUSY_SECONDS,
     GONE,
     LOADING_SECONDS,
     MAX_STEPS,
     MAX_WAITS,
     MIN_STEPS,
+    SETTLE_SECONDS,
     Explorer,
     Goal,
     Runner,
@@ -148,6 +150,51 @@ def test_settle_waits_out_a_frozen_spinner() -> None:
     runner.settle()
     assert runner.settled
     assert clock.now == pytest.approx(1.8)        # last spinner at 0.6, then 1 s still
+
+
+class LoadingPhone(FakePhone):
+    """A first screen that fetches its data: it changes every look, with a busy indicator,
+    until `loaded_at` seconds pass (never, when None); `spinner`: False moves with no sign."""
+
+    def __init__(self, clock: Clock, loaded_at: float | None, spinner: bool = True) -> None:
+        super().__init__()
+        self.clock, self.loaded_at, self.spinner, self.looks = clock, loaded_at, spinner, 0
+
+    def loaded(self) -> bool:
+        return self.loaded_at is not None and self.clock.now >= self.loaded_at
+
+    def elements(self) -> tuple[Element, ...]:
+        wheel = (Element(9, "android.widget.ProgressBar", bounds=(0, 0, 50, 50)),)
+        return super().elements() + (() if self.loaded() or not self.spinner else wheel)
+
+    def observe(self, screenshot: bool = True) -> Observation:
+        self.looks += 1
+        self.screen = "home" if self.loaded() else f"frame{self.looks}"
+        return super().observe(screenshot)
+
+
+def test_settle_waits_for_a_first_screen_that_loads_past_the_limit() -> None:
+    clock = Clock()
+    runner = Runner(LoadingPhone(clock, loaded_at=17.0), sleep=clock.sleep, clock=clock)
+    assert runner.settle(b"", 10.0) == b"home"    # limit 16 s, loads at 17 s
+    assert runner.settled
+
+
+def test_settle_gives_a_screen_that_never_loads_a_bounded_wait() -> None:
+    clock = Clock()
+    runner = Runner(LoadingPhone(clock, loaded_at=None), sleep=clock.sleep, clock=clock)
+    runner.settle(b"", 10.0)
+    assert not runner.settled
+    assert clock.now == pytest.approx(10.0 + SETTLE_SECONDS + BUSY_SECONDS, abs=0.31)
+
+
+def test_settle_does_not_wait_longer_for_a_loop_with_no_busy_sign() -> None:
+    clock = Clock()
+    phone = LoadingPhone(clock, loaded_at=None, spinner=False)
+    runner = Runner(phone, sleep=clock.sleep, clock=clock)
+    runner.settle(b"", 10.0)
+    assert not runner.settled
+    assert clock.now == pytest.approx(10.0 + SETTLE_SECONDS, abs=0.31)
 
 
 def test_steps_survive_a_round_trip() -> None:

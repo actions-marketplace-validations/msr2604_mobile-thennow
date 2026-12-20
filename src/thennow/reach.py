@@ -24,6 +24,7 @@ from thennow import media, slow
 
 WAIT_SECONDS = slow.wait(10.0)  # for an element to appear (wait, never sleep)
 SETTLE_SECONDS = slow.wait(6.0)  # for the screen to stop changing
+BUSY_SECONDS = slow.wait(20.0)   # ... and this much more while a busy indicator still shows
 STILL_SECONDS = 1.0             # unchanged this long counts as settled (late cards load)
 OPEN_ASK_SECONDS = 3.0          # for iOS to ask "Open in …?" after a link
 MAX_STEPS = 10                  # explorer moves for one screen, at most
@@ -216,18 +217,24 @@ class Runner:
         With animations off a spinner stands still, so the pictures alone cannot tell.
         `wait` adds seconds to the limit. With `past` (the launch screen), a screen like
         it does not count as settled during them: an app that starts slowly shows it for
-        a while."""
+        a while. A busy indicator means loading, not looping: the limit then runs from the
+        last look that showed one, at most BUSY_SECONDS past the usual one (an app that
+        fetches its first data on launch). Moving with no such sign stops at the limit."""
         obs = self.phone.observe(screenshot=True)
         last, since = obs.png, self._clock()
         until = since + wait
         deadline = until + SETTLE_SECONDS
+        cap = deadline + BUSY_SECONDS
         self.seen, self.settled = obs, False
         while self._clock() < deadline:
             self._sleep(0.3)
             obs = self.phone.observe(screenshot=True)
             self.seen = obs
             early = past and self._clock() < until and still(past, obs.png)
-            if not still(last, obs.png) or loading(obs) or early:
+            busy = loading(obs)
+            if busy:                    # loading: the limit runs from the last sign of it
+                deadline = min(max(deadline, self._clock() + SETTLE_SECONDS), cap)
+            if not still(last, obs.png) or busy or early:
                 last, since = obs.png, self._clock()
             elif self._clock() - since >= STILL_SECONDS:
                 self.settled = True
