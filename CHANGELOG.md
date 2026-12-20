@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A screen that shows a loading spinner is given up to 20 more seconds to finish loading before thennow calls it "moving". Apps that fetch their first data on launch (Now in Android's For you screen, for example) were reported as "not compared" instead of being compared.
+
 ## 1.1.1 (2026-12-19)
 
 No change to how thennow works. The Action is named `mobile-thennow`, so it can be listed on the GitHub Marketplace. Workflows keep using `msr2604/mobile-thennow@v1`.
