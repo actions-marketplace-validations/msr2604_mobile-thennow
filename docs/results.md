@@ -83,8 +83,8 @@ whole on an Android emulator: 53 screens compared, **0 false alarms** (2026-12-1
 Two honest notes about that number:
 
 - None of those 20 pull requests had a visible change on a screen that can be reached
-  signed out. So this test shows thennow does not cry wolf. It does not show that it
-  catches every change.
+  signed out. So this test shows thennow does not cry wolf. Part 5 tests whether it
+  catches changes.
 - 43 more screens were not compared, and were reported as "could not check", not as "the
   same": 15 need an account, 18 could not be reached signed out, and 10 kept changing by
   themselves (a chess board with a new puzzle each time, a web page still loading).
@@ -97,6 +97,56 @@ On 2026-12-18 the comparison was made stricter: it now also sees small things (a
 and whole areas that shift colour a little (a background a shade darker), and it checks
 that the app is really the thing on screen. Parts 2 and 3 were both measured again after
 that, and the numbers above are the new ones.
+
+## 5. Does it miss real changes?
+
+Parts 2 and 3 cannot answer this: part 2 has one hand-made change per toolkit, and part 3
+had no visible change to find. So we made 32 small changes on purpose and checked how many
+thennow reports. The plan, and how each outcome is scored, was written down before the first
+run ([eval/seeded/DESIGN.md](../eval/seeded/DESIGN.md)).
+
+Four Android apps, two screens each that can be reached signed out, and four kinds of change
+on each screen: a **colour**, a **size** (about 8 dp), a **text**, and an element **removed**.
+Each change is one small commit on a recent main of the app
+([eval/seeded/mutants.json](../eval/seeded/mutants.json)). One thennow run for each, with no
+repeats (2026-12-20, thennow 1.1.1).
+
+| App | Built with | Caught | Missed | Not checked |
+|---|---|:---:|:---:|:---:|
+| Now in Android | Compose | 7 | 0 | 1 |
+| Wikipedia | Views | 8 | 0 | 0 |
+| BlueWallet | React Native | 8 | 0 | 0 |
+| Lichess | Flutter | 8 | 0 | 0 |
+| **All** | | **31** | **0** | **1** |
+
+- ✅ **Every change it compared, it caught: 31 of 31.** Counting the one it could not check,
+  it reported 31 of 32 (97%). No kind was missed: colour, size, text and removed were each
+  caught every time thennow compared them.
+- 🔎 **The changes it marked were the right ones.** For every caught change we looked at
+  where thennow drew its boxes: on the seeded element (a red button, a new label, things
+  below a bigger spacer moving down), not on live content.
+- ⏳ **The one it could not check** was Now in Android's first screen: the app shows a
+  loading wheel for about 16 seconds on a fresh install, and thennow gave up waiting just
+  before it went. thennow said "the screen kept moving", not "the same". Version 1.1.2 waits
+  longer while a loading sign is on screen. The 8 Now in Android changes were run again on
+  1.1.2: **8 of 8 caught** ([results-1.1.2-nia.tsv](../eval/seeded/results-1.1.2-nia.tsv)).
+- 🚨 **One false alarm, on a screen that was not seeded:** Wikipedia's article screen,
+  because the home feed showed a different article on the second build.
+- 🔁 **One catch came a different way.** Renaming "Search Wikipedia" also broke the tap that
+  reaches the search screen, so thennow reported that screen changed because the path no
+  longer worked. The new wording is visible, boxed, on the screen next to it.
+
+Two things did not go as planned, and are reported here, not hidden. One run (BlueWallet,
+colour on the About screen) stopped after both builds with no report, so it was run once
+more, unchanged. And the plan said to reuse each app's base build; in fact each run built
+base itself (from cache), which only costs time.
+
+Every outcome is in [results-1.1.1.tsv](../eval/seeded/results-1.1.1.tsv). A run took about
+6 minutes (3 to 28), 4.5 hours for all 32.
+
+How far this goes: these changes are small but clear, on screens thennow can reach, in apps
+it was developed on. It says thennow sees such a change when it gets to the screen. It does
+not say how it does on changes smaller than these, on screens behind a login, or on iOS.
 
 ## What we do not know yet
 
