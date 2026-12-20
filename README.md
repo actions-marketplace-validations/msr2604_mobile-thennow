@@ -1,5 +1,7 @@
 # thennow 🎬
 
+[![PyPI](https://img.shields.io/pypi/v/mobile-thennow)](https://pypi.org/project/mobile-thennow/) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25437602.svg)](https://doi.org/10.5281/zenodo.25437602)
+
 **See what a pull request changes in your mobile app, before you merge it.**
 
 thennow finds the screens a pull request touches, records each one before and after on an
