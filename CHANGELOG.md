@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1 (2026-12-19)
+
+No change to how thennow works. The Action is named `mobile-thennow`, so it can be listed on the GitHub Marketplace. Workflows keep using `msr2604/mobile-thennow@v1`.
+
 ## 1.1.0 (2026-12-19)
 
 - The GitHub Action records iOS apps too: use `runs-on: macos-latest`. New input `scheme`.
