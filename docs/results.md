@@ -19,16 +19,20 @@ for this test, so the answer key itself can be wrong in places.
 | Wikipedia | Android Views | 5 | 71% | 81% |
 | Kickstarter | UIKit | 5 | 60% | 90% |
 
-How to read it: a pull request often changes several screens. The percentage is the share
-of those screens that thennow put among the 5 it records. A screen it found but ranked
-6th counts as not found. "Changes scored" are the pull requests with a visible change on
-named screens. The other pull requests have no screen to name: they change nothing a user
+How to read it: a pull request often changes several screens. For each pull request we
+take the share of its screens that thennow put among the 5 it records, then average that
+over the pull requests in the row. A screen it found but ranked 6th counts as not found.
+"Changes scored" are the pull requests with a visible change on named screens. In the
+three newer apps, whose answer key was written before thennow ran, the average is 70% for
+the code walk and 87% with Claude. The other pull requests have no screen to name: they change nothing a user
 can see, or they change the frame around every screen.
 
 What else the test shows:
 
 - 🎯 **With Claude, every one of the 18 visible changes in the three newer apps was
-  caught.** The code walk alone missed one and ranked one too low.
+  caught**: for each, at least one right screen was among the 5 (for the 3 that change
+  the frame around every screen, the frame). The code walk alone missed one and ranked
+  one too low.
 - 🔇 **Pull requests with nothing to see** (tests, CI, docs): thennow named no screen, for
   all 6 in the three newer apps.
 - 🔁 **Pull requests that change behaviour but not looks:** thennow names the screens that
