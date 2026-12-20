@@ -1,6 +1,6 @@
 # thennow 🎬
 
-[![PyPI](https://img.shields.io/pypi/v/mobile-thennow)](https://pypi.org/project/mobile-thennow/) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25437602.svg)](https://doi.org/10.5281/zenodo.25437602)
+[![PyPI](https://img.shields.io/pypi/v/mobile-thennow)](https://pypi.org/project/mobile-thennow/) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25437602.svg)](https://doi.org/10.5281/zenodo.25437602) [![Paper](https://img.shields.io/badge/paper-10.5281%2Fzenodo.25440420-blue)](https://doi.org/10.5281/zenodo.25440420)
 
 **See what a pull request changes in your mobile app, before you merge it.**
 
@@ -102,6 +102,10 @@ The numbers, from real pull requests of open-source apps, are in [results](https
 | let a coding agent check its own work | [Agents](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/agents.md) |
 | fix something that went wrong | [Troubleshooting](https://github.com/msr2604/mobile-thennow/blob/main/docs/use/troubleshooting.md) |
 | understand or change the code | [How it works](https://github.com/msr2604/mobile-thennow/blob/main/docs/how-it-works.md) · [Contributing](https://github.com/msr2604/mobile-thennow/blob/main/CONTRIBUTING.md) |
+
+## 📄 Paper
+
+A tool paper describes the design and the evaluation: [thennow: Diff-Driven Before-and-After Screen Recording for Reviewing Mobile Pull Requests](https://doi.org/10.5281/zenodo.25440420) (preprint, December 2026). To cite the software or the paper, use [CITATION.cff](https://github.com/msr2604/mobile-thennow/blob/main/CITATION.cff) or GitHub's "Cite this repository" button.
 
 ## Licence
 
