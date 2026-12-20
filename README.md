@@ -74,7 +74,7 @@ its own hidden emulator, taps its way to each screen, and compares what it sees.
 | React Native | ✅ | ✅ |
 | Flutter | ✅ | ✅ |
 
-On GitHub Actions: Android. On a Mac: Android and iOS (simulator, no iPhone needed).
+On GitHub Actions and on a Mac: Android and iOS (iOS on a simulator, no iPhone needed).
 
 ## 💡 Good to know
 

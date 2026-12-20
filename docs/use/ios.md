@@ -3,7 +3,7 @@
 thennow records iOS apps on the iOS Simulator, on your Mac. You do not need an iPhone.
 SwiftUI, UIKit, React Native and Flutter apps work.
 
-> iOS runs on a Mac only. The GitHub Action records Android.
+> On GitHub, use the Action with `runs-on: macos-latest`: see [GitHub Actions](github-actions.md).
 
 ## What you need
 
