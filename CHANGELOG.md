@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2026-12-19)
+
+No change to how thennow works. This release is saved on Zenodo, which gives thennow a DOI for citing it.
+
 ## 1.0.1 (2026-12-18)
 
 No change to how thennow works.
