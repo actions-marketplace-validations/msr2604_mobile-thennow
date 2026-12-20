@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 (2026-12-19)
 
 - A screen that shows a loading spinner is given up to 20 more seconds to finish loading before thennow calls it "moving". Apps that fetch their first data on launch (Now in Android's For you screen, for example) were reported as "not compared" instead of being compared.
 
