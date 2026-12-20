@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-19)
 
 - The GitHub Action records iOS apps too: use `runs-on: macos-latest`. New input `scheme`.
 - `examples/hello-ios`: the sample café app for iOS.
