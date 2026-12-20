@@ -1,0 +1,9 @@
+id	app	kind	outcome	target status	other changed	seconds
+nia-fy-colour	nia	colour	caught	changed		341
+nia-fy-size	nia	size	caught	changed		322
+nia-fy-text	nia	text	caught	changed		218
+nia-fy-remove	nia	remove	caught	changed		334
+nia-int-colour	nia	colour	caught	changed		346
+nia-int-size	nia	size	caught	changed		350
+nia-int-text	nia	text	caught	changed		339
+nia-int-remove	nia	remove	caught	changed		335

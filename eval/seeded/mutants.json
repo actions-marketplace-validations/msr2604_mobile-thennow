@@ -1,0 +1,459 @@
+{
+ "apps": {
+  "nia": {
+   "repo": "~/.thennow/eval/nowinandroid",
+   "base": "2982e63"
+  },
+  "wiki": {
+   "repo": "~/.thennow/eval/apps-android-wikipedia",
+   "base": "0ccb177"
+  },
+  "bw": {
+   "repo": "~/.thennow/eval/BlueWallet",
+   "base": "b4704d5"
+  },
+  "li": {
+   "repo": "~/.thennow/eval/mobile",
+   "base": "515063e",
+   "args": [
+    "--setup",
+    "flutter pub get && dart run build_runner build",
+    "--build-arg=--dart-define=LICHESS_HOST=lichess.org"
+   ]
+  }
+ },
+ "mutants": [
+  {
+   "id": "nia-fy-colour",
+   "app": "nia",
+   "screen": "For you",
+   "targets": [
+    "ForYouNavKey"
+   ],
+   "kind": "colour",
+   "what": "onboarding title in error red",
+   "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+   "old": "                        style = MaterialTheme.typography.titleMedium,\n                    )",
+   "new": "                        style = MaterialTheme.typography.titleMedium,\n                        color = MaterialTheme.colorScheme.error,\n                    )"
+  },
+  {
+   "id": "nia-fy-size",
+   "app": "nia",
+   "screen": "For you",
+   "targets": [
+    "ForYouNavKey"
+   ],
+   "kind": "size",
+   "what": "onboarding title top padding 24->32 dp",
+   "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+   "old": ".padding(top = 24.dp),",
+   "new": ".padding(top = 32.dp),"
+  },
+  {
+   "id": "nia-fy-text",
+   "app": "nia",
+   "screen": "For you",
+   "targets": [
+    "ForYouNavKey"
+   ],
+   "kind": "text",
+   "what": "onboarding title wording",
+   "file": "feature/foryou/api/src/main/res/values/strings.xml",
+   "old": ">What are you interested in?<",
+   "new": ">What topics do you like?<"
+  },
+  {
+   "id": "nia-fy-remove",
+   "app": "nia",
+   "screen": "For you",
+   "targets": [
+    "ForYouNavKey"
+   ],
+   "kind": "remove",
+   "what": "onboarding subtitle removed",
+   "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+   "old": "                    Text(\n                        text = stringResource(R.string.feature_foryou_api_onboarding_guidance_subtitle),\n                        modifier = Modifier\n                            .fillMaxWidth()\n                            .padding(top = 8.dp, start = 24.dp, end = 24.dp),\n                        textAlign = TextAlign.Center,\n                        style = MaterialTheme.typography.bodyMedium,\n                    )\n",
+   "new": ""
+  },
+  {
+   "id": "nia-int-colour",
+   "app": "nia",
+   "screen": "Interests",
+   "targets": [
+    "InterestsNavKey"
+   ],
+   "kind": "colour",
+   "what": "topic name in error red",
+   "file": "core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/InterestsItem.kt",
+   "old": "Text(text = name)",
+   "new": "Text(text = name, color = MaterialTheme.colorScheme.error)"
+  },
+  {
+   "id": "nia-int-size",
+   "app": "nia",
+   "screen": "Interests",
+   "targets": [
+    "InterestsNavKey"
+   ],
+   "kind": "size",
+   "what": "topic icon 48->56 dp",
+   "file": "core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/InterestsItem.kt",
+   "old": "iconModifier.size(48.dp)",
+   "new": "iconModifier.size(56.dp)"
+  },
+  {
+   "id": "nia-int-text",
+   "app": "nia",
+   "screen": "Interests",
+   "targets": [
+    "InterestsNavKey"
+   ],
+   "kind": "text",
+   "what": "topic name gets a # prefix",
+   "file": "core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/InterestsItem.kt",
+   "old": "Text(text = name)",
+   "new": "Text(text = \"#$name\")"
+  },
+  {
+   "id": "nia-int-remove",
+   "app": "nia",
+   "screen": "Interests",
+   "targets": [
+    "InterestsNavKey"
+   ],
+   "kind": "remove",
+   "what": "topic description removed",
+   "file": "core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/InterestsItem.kt",
+   "old": "        supportingContent = {\n            Text(text = description)\n        },\n",
+   "new": ""
+  },
+  {
+   "id": "wiki-ob-colour",
+   "app": "wiki",
+   "screen": "First-launch intro",
+   "targets": [
+    "InitialOnboardingActivity",
+    "AppOnboardingScreen",
+    "InitialOnboardingIntroContent"
+   ],
+   "kind": "colour",
+   "what": "intro title in destructive red",
+   "file": "app/src/main/java/org/wikipedia/onboarding/InitialOnboardingScreen.kt",
+   "old": "            text = stringResource(R.string.onboarding_fresh_install_knowledge_title),\n            style = MaterialTheme.typography.headlineMedium,\n            fontWeight = FontWeight.Medium,\n            color = WikipediaTheme.colors.primaryColor",
+   "new": "            text = stringResource(R.string.onboarding_fresh_install_knowledge_title),\n            style = MaterialTheme.typography.headlineMedium,\n            fontWeight = FontWeight.Medium,\n            color = WikipediaTheme.colors.destructiveColor"
+  },
+  {
+   "id": "wiki-ob-size",
+   "app": "wiki",
+   "screen": "First-launch intro",
+   "targets": [
+    "InitialOnboardingActivity",
+    "AppOnboardingScreen",
+    "InitialOnboardingIntroContent"
+   ],
+   "kind": "size",
+   "what": "wordmark height 20->28 dp",
+   "file": "app/src/main/java/org/wikipedia/onboarding/InitialOnboardingScreen.kt",
+   "old": ".height(20.dp),",
+   "new": ".height(28.dp),"
+  },
+  {
+   "id": "wiki-ob-text",
+   "app": "wiki",
+   "screen": "First-launch intro",
+   "targets": [
+    "InitialOnboardingActivity",
+    "AppOnboardingScreen",
+    "InitialOnboardingIntroContent"
+   ],
+   "kind": "text",
+   "what": "intro title wording",
+   "file": "app/src/main/res/values/strings.xml",
+   "old": ">All the world\\'s knowledge<",
+   "new": ">Knowledge for everyone<"
+  },
+  {
+   "id": "wiki-ob-remove",
+   "app": "wiki",
+   "screen": "First-launch intro",
+   "targets": [
+    "InitialOnboardingActivity",
+    "AppOnboardingScreen",
+    "InitialOnboardingIntroContent"
+   ],
+   "kind": "remove",
+   "what": "intro body text removed",
+   "file": "app/src/main/java/org/wikipedia/onboarding/InitialOnboardingScreen.kt",
+   "old": "        Text(\n            modifier = Modifier\n                .fillMaxWidth()\n                .padding(horizontal = 24.dp),\n            text = stringResource(R.string.onboarding_fresh_install_knowledge_text),\n            style = MaterialTheme.typography.bodyLarge,\n            color = WikipediaTheme.colors.primaryColor\n        )\n",
+   "new": ""
+  },
+  {
+   "id": "wiki-search-colour",
+   "app": "wiki",
+   "screen": "Search",
+   "targets": [
+    "SearchFragment",
+    "RecentSearchesFragment",
+    "SearchActivity"
+   ],
+   "kind": "colour",
+   "what": "empty-search message in red",
+   "file": "app/src/main/res/layout/fragment_search_recent.xml",
+   "old": "            android:text=\"@string/search_empty_message\"\n            android:textAlignment=\"center\" />",
+   "new": "            android:text=\"@string/search_empty_message\"\n            android:textAlignment=\"center\"\n            android:textColor=\"@color/red700\" />"
+  },
+  {
+   "id": "wiki-search-size",
+   "app": "wiki",
+   "screen": "Search",
+   "targets": [
+    "SearchFragment",
+    "RecentSearchesFragment",
+    "SearchActivity"
+   ],
+   "kind": "size",
+   "what": "empty-search image 96->104 dp",
+   "file": "app/src/main/res/layout/fragment_search_recent.xml",
+   "old": "            android:layout_width=\"96dp\"\n            android:layout_height=\"96dp\"\n            android:contentDescription=\"@null\"",
+   "new": "            android:layout_width=\"104dp\"\n            android:layout_height=\"104dp\"\n            android:contentDescription=\"@null\""
+  },
+  {
+   "id": "wiki-search-text",
+   "app": "wiki",
+   "screen": "Search",
+   "targets": [
+    "SearchFragment",
+    "RecentSearchesFragment",
+    "SearchActivity"
+   ],
+   "kind": "text",
+   "what": "search box hint wording",
+   "file": "app/src/main/res/values/strings.xml",
+   "old": "<string name=\"search_hint\">Search Wikipedia</string>",
+   "new": "<string name=\"search_hint\">Find on Wikipedia</string>"
+  },
+  {
+   "id": "wiki-search-remove",
+   "app": "wiki",
+   "screen": "Search",
+   "targets": [
+    "SearchFragment",
+    "RecentSearchesFragment",
+    "SearchActivity"
+   ],
+   "kind": "remove",
+   "what": "empty-search image hidden",
+   "file": "app/src/main/res/layout/fragment_search_recent.xml",
+   "old": "            android:layout_width=\"96dp\"\n            android:layout_height=\"96dp\"\n            android:contentDescription=\"@null\"",
+   "new": "            android:layout_width=\"96dp\"\n            android:layout_height=\"96dp\"\n            android:contentDescription=\"@null\"\n            android:visibility=\"gone\""
+  },
+  {
+   "id": "bw-about-colour",
+   "app": "bw",
+   "screen": "About",
+   "targets": [
+    "About"
+   ],
+   "kind": "colour",
+   "what": "'free and open-source' line in red",
+   "file": "screen/settings/About.tsx",
+   "old": "{ color: colors.foregroundColor }]}>{loc.settings.about_free}",
+   "new": "{ color: '#D32F2F' }]}>{loc.settings.about_free}"
+  },
+  {
+   "id": "bw-about-size",
+   "app": "bw",
+   "screen": "About",
+   "targets": [
+    "About"
+   ],
+   "kind": "size",
+   "what": "logo 120->128",
+   "file": "screen/settings/About.tsx",
+   "old": "width: 120,\n    height: 120,",
+   "new": "width: 128,\n    height: 128,"
+  },
+  {
+   "id": "bw-about-text",
+   "app": "bw",
+   "screen": "About",
+   "targets": [
+    "About"
+   ],
+   "kind": "text",
+   "what": "'free and open-source' line wording",
+   "file": "loc/en.json",
+   "old": "\"about_free\": \"BlueWallet is a free and open-source project. Crafted by Bitcoin users.\"",
+   "new": "\"about_free\": \"BlueWallet is free and open source. Made by Bitcoin users.\""
+  },
+  {
+   "id": "bw-about-remove",
+   "app": "bw",
+   "screen": "About",
+   "targets": [
+    "About"
+   ],
+   "kind": "remove",
+   "what": "backup reminder text removed",
+   "file": "screen/settings/About.tsx",
+   "old": "        <Text style={[styles.textBackup, { color: colors.alternativeTextColor }]}>\n          {formatStringAddTwoWhiteSpaces(loc.settings.about_backup)}\n        </Text>\n",
+   "new": ""
+  },
+  {
+   "id": "bw-home-colour",
+   "app": "bw",
+   "screen": "Wallets (home)",
+   "targets": [
+    "WalletsList"
+   ],
+   "kind": "colour",
+   "what": "'add wallet' button blue->red",
+   "file": "components/WalletsCarousel.tsx",
+   "old": "backgroundColor: '#007AFF',",
+   "new": "backgroundColor: '#D32F2F',"
+  },
+  {
+   "id": "bw-home-size",
+   "app": "bw",
+   "screen": "Wallets (home)",
+   "targets": [
+    "WalletsList"
+   ],
+   "kind": "size",
+   "what": "'add wallet' button vertical padding 12->16",
+   "file": "components/WalletsCarousel.tsx",
+   "old": "paddingHorizontal: 32,\n    paddingVertical: 12,",
+   "new": "paddingHorizontal: 32,\n    paddingVertical: 16,"
+  },
+  {
+   "id": "bw-home-text",
+   "app": "bw",
+   "screen": "Wallets (home)",
+   "targets": [
+    "WalletsList"
+   ],
+   "kind": "text",
+   "what": "'Add a wallet' -> 'Create a wallet'",
+   "file": "loc/en.json",
+   "old": "\"list_create_a_wallet\": \"Add a wallet\"",
+   "new": "\"list_create_a_wallet\": \"Create a wallet\""
+  },
+  {
+   "id": "bw-home-remove",
+   "app": "bw",
+   "screen": "Wallets (home)",
+   "targets": [
+    "WalletsList"
+   ],
+   "kind": "remove",
+   "what": "'it's free' line removed",
+   "file": "components/WalletsCarousel.tsx",
+   "old": "          <Text style={[nStyles.addLine, { color: colors.alternativeTextColor }]}>{loc.wallets.list_create_a_wallet_text}</Text>\n",
+   "new": ""
+  },
+  {
+   "id": "li-set-colour",
+   "app": "li",
+   "screen": "Settings",
+   "targets": [
+    "SettingsScreen"
+   ],
+   "kind": "colour",
+   "what": "Theme row icon in red",
+   "file": "lib/src/view/settings/settings_screen.dart",
+   "old": "leading: const Icon(Icons.palette_outlined),",
+   "new": "leading: const Icon(Icons.palette_outlined, color: Colors.red),"
+  },
+  {
+   "id": "li-set-size",
+   "app": "li",
+   "screen": "Settings",
+   "targets": [
+    "SettingsScreen"
+   ],
+   "kind": "size",
+   "what": "Chess engine row icon 24->32",
+   "file": "lib/src/view/settings/settings_screen.dart",
+   "old": "leading: const Icon(Icons.memory_outlined),",
+   "new": "leading: const Icon(Icons.memory_outlined, size: 32),"
+  },
+  {
+   "id": "li-set-text",
+   "app": "li",
+   "screen": "Settings",
+   "targets": [
+    "SettingsScreen"
+   ],
+   "kind": "text",
+   "what": "'Theme' row label -> 'Colours and theme'",
+   "file": "lib/src/view/settings/settings_screen.dart",
+   "old": "title: Text(context.l10n.mobileTheme),",
+   "new": "title: Text('Colours and theme'),"
+  },
+  {
+   "id": "li-set-remove",
+   "app": "li",
+   "screen": "Settings",
+   "targets": [
+    "SettingsScreen"
+   ],
+   "kind": "remove",
+   "what": "Board settings row icon removed",
+   "file": "lib/src/view/settings/settings_screen.dart",
+   "old": "                leading: const Icon(Symbols.chess_pawn),\n",
+   "new": ""
+  },
+  {
+   "id": "li-home-colour",
+   "app": "li",
+   "screen": "Home",
+   "targets": [
+    "HomeTabScreen"
+   ],
+   "kind": "colour",
+   "what": "Sign in button in red",
+   "file": "lib/src/view/home/home_tab_screen.dart",
+   "old": "    return FilledButton(\n      onPressed: switch (signInState) {",
+   "new": "    return FilledButton(\n      style: FilledButton.styleFrom(backgroundColor: Colors.red),\n      onPressed: switch (signInState) {"
+  },
+  {
+   "id": "li-home-size",
+   "app": "li",
+   "screen": "Home",
+   "targets": [
+    "HomeTabScreen"
+   ],
+   "kind": "size",
+   "what": "gap above Sign in 8->16",
+   "file": "lib/src/view/home/home_tab_screen.dart",
+   "old": "const SizedBox(height: 8.0),\n                  if (authUser == null) ...[",
+   "new": "const SizedBox(height: 16.0),\n                  if (authUser == null) ...["
+  },
+  {
+   "id": "li-home-text",
+   "app": "li",
+   "screen": "Home",
+   "targets": [
+    "HomeTabScreen"
+   ],
+   "kind": "text",
+   "what": "'About Lichess...' -> 'About lichess.org'",
+   "file": "lib/src/view/home/home_tab_screen.dart",
+   "old": "Text(context.l10n.aboutX('Lichess...'))",
+   "new": "Text(context.l10n.aboutX('lichess.org'))"
+  },
+  {
+   "id": "li-home-remove",
+   "app": "li",
+   "screen": "Home",
+   "targets": [
+    "HomeTabScreen"
+   ],
+   "kind": "remove",
+   "what": "Donate button removed",
+   "file": "lib/src/view/home/home_tab_screen.dart",
+   "old": "                    Center(\n                      child: FilledButton.tonal(\n                        onPressed: () {\n                          launchUrl(Uri.parse('https://lichess.org/patron'));\n                        },\n                        child: Text(context.l10n.patronDonate),\n                      ),\n                    ),\n",
+   "new": ""
+  }
+ ]
+}

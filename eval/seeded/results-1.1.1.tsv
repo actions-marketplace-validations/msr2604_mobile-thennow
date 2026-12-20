@@ -1,0 +1,33 @@
+id	app	kind	outcome	target status	other changed	seconds
+nia-fy-colour	nia	colour	not checked	not compared		257
+nia-fy-size	nia	size	caught	changed		224
+nia-fy-text	nia	text	caught	changed		219
+nia-fy-remove	nia	remove	caught	changed		215
+nia-int-colour	nia	colour	caught	changed		378
+nia-int-size	nia	size	caught	changed		368
+nia-int-text	nia	text	caught	changed		357
+nia-int-remove	nia	remove	caught	changed		357
+wiki-ob-colour	wiki	colour	caught	changed		296
+wiki-ob-size	wiki	size	caught	changed		183
+wiki-ob-text	wiki	text	caught	changed		178
+wiki-ob-remove	wiki	remove	caught	changed		189
+wiki-search-colour	wiki	colour	caught	changed;changed;changed		1577
+wiki-search-size	wiki	size	caught	changed;changed;changed		1374
+wiki-search-text	wiki	text	caught	changed	HistoryFragment=changed, PageActivity=changed	1655
+wiki-search-remove	wiki	remove	caught	changed;changed;changed		1381
+bw-about-colour	bw	colour	caught	changed		509
+bw-about-size	bw	size	caught	changed		374
+bw-about-text	bw	text	caught	changed		377
+bw-about-remove	bw	remove	caught	changed		356
+bw-home-colour	bw	colour	caught	changed	DetailViewStackScreensStack=changed	603
+bw-home-size	bw	size	caught	changed	DetailViewStackScreensStack=changed	587
+bw-home-text	bw	text	caught	changed		525
+bw-home-remove	bw	remove	caught	changed		533
+li-set-colour	li	colour	caught	changed		619
+li-set-size	li	size	caught	changed		344
+li-set-text	li	text	caught	changed		344
+li-set-remove	li	remove	caught	changed		382
+li-home-colour	li	colour	caught	changed		351
+li-home-size	li	size	caught	changed		359
+li-home-text	li	text	caught	changed		319
+li-home-remove	li	remove	caught	changed		366
